@@ -26,9 +26,9 @@ public final class L {
         put("new_group", "نوی ګروپ", "گروه جدید", "New group");
         put("refresh", "تازه کول", "تازه‌سازی", "Refresh");
         put("loading", "بارېږي…", "در حال بارگذاری…", "Loading…");
-        put("no_chats", "لا چټ نشته.\n«نوی چټ» کېکاږئ او د ملګري ایمیل یا UID ولیکئ.",
-                "هنوز چتی نیست.\n«چت جدید» را بزنید و ایمیل یا UID دوست را بنویسید.",
-                "No chats yet.\nTap New chat and enter your friend's email or UID.");
+        put("no_chats", "لا چټ نشته.\n«نوی چټ» کېکاږئ او د ملګري ایمیل، موبایل نمبر یا UID ولیکئ.",
+                "هنوز چتی نیست.\n«چت جدید» را بزنید و ایمیل، شماره موبایل یا UID دوست را بنویسید.",
+                "No chats yet.\nTap New chat and enter your friend's email, mobile number or UID.");
         put("no_results", "هېڅ چټ ونه موندل شو.", "هیچ چتی یافت نشد.", "No chats found.");
         put("group", "ګروپ", "گروه", "Group");
         put("members", "غړي", "اعضا", "members");
@@ -61,9 +61,9 @@ public final class L {
         put("copy_rules", "Firestore Rules کاپي کړئ", "کاپی Firestore Rules", "Copy Firestore Rules");
         put("copied", "کاپي شو ✅", "کاپی شد ✅", "Copied ✅");
         put("guide_body",
-                "دا اپ لا له مخکې له Firebase سره وصل دی. یوازې دا وکړئ:\n\n۱) اکاونټ جوړ کړئ: نوم، ایمیل او پاسورډ (لږ تر لږه ۶ توري).\n۲) ملګری دې هم همدا اپ نصب کړي او خپل اکاونټ جوړ کړي.\n۳) «نوی چټ» کې د ملګري ایمیل/UID ولیکئ؛ چټ، ګروپ، عکس، غږیز پیغام او زنګ وازموېئ.\n\nیادونه: د پروژې خاوند لپاره لاندې Rules دي؛ لا خپاره شوي دي، بیا یې خپرولو ته اړتیا نشته.",
-                "این اپ از قبل به Firebase وصل است. فقط این کارها را بکنید:\n\n۱) حساب بسازید: نام، ایمیل و رمز عبور (حداقل ۶ حرف).\n۲) دوست‌تان هم همین اپ را نصب کند و حساب خودش را بسازد.\n۳) در «چت جدید» ایمیل/UID دوست را بنویسید؛ چت، گروه، عکس، پیام صوتی و تماس را آزمایش کنید.\n\nتوجه: Rules زیر برای صاحب پروژه است؛ قبلاً نشر شده و نیازی به نشر دوباره نیست.",
-                "This app is already connected to Firebase. Just do this:\n\n1) Create your account: name, email and password (at least 6 characters).\n2) Your friend installs the same app and creates their own account.\n3) In New chat, enter their email/UID; test chat, groups, photos, voice messages and calls.\n\nNote: the Rules below are for the project owner; they are already published and do not need publishing again.");
+                "دا اپ لا له مخکې له Firebase سره وصل دی. یوازې دا وکړئ:\n\n۱) اکاونټ جوړ کړئ: نوم او پاسورډ (لږ تر لږه ۶ توري) له ایمیل یا موبایل نمبر سره. د موبایل نمبر لپاره SMS کوډ نه راځي؛ نمبر مو کارن نوم دی، پاسورډ مه هېروئ.\n۲) ملګری دې هم همدا اپ نصب کړي او خپل اکاونټ جوړ کړي.\n۳) «نوی چټ» کې د ملګري ایمیل/نمبر/UID ولیکئ؛ چټ، ګروپ، عکس، غږیز پیغام او زنګ وازموېئ.\n\nیادونه: د پروژې خاوند لپاره لاندې Rules دي؛ لا خپاره شوي دي، بیا یې خپرولو ته اړتیا نشته.",
+                "این اپ از قبل به Firebase وصل است. فقط این کارها را بکنید:\n\n۱) حساب بسازید: نام و رمز عبور (حداقل ۶ حرف) با ایمیل یا شماره موبایل. برای شماره موبایل کد SMS نمی‌آید؛ شماره نام کاربری شماست، رمز را فراموش نکنید.\n۲) دوست‌تان هم همین اپ را نصب کند و حساب خودش را بسازد.\n۳) در «چت جدید» ایمیل/شماره/UID دوست را بنویسید؛ چت، گروه، عکس، پیام صوتی و تماس را آزمایش کنید.\n\nتوجه: Rules زیر برای صاحب پروژه است؛ قبلاً نشر شده و نیازی به نشر دوباره نیست.",
+                "This app is already connected to Firebase. Just do this:\n\n1) Create your account: name and password (at least 6 characters) with an email or a mobile number. No SMS code is sent for a mobile number; the number is your username, do not forget the password.\n2) Your friend installs the same app and creates their own account.\n3) In New chat, enter their email/number/UID; test chat, groups, photos, voice messages and calls.\n\nNote: the Rules below are for the project owner; they are already published and do not need publishing again.");
         // auth
         put("login", "ننوتل", "ورود", "Log in");
         put("signup", "اکاونټ جوړول", "ساخت حساب", "Create account");
@@ -80,20 +80,20 @@ public final class L {
         // new chat / group
         put("new_chat_title", "نوی چټ پیل کړئ", "شروع چت جدید", "Start a new chat");
         put("new_chat_body",
-                "د ملګري ایمیل یا UID ولیکئ. ملګری باید لومړی په همدې اپ کې اکاونټ جوړ کړی وي.",
-                "ایمیل یا UID دوست را بنویسید. دوست باید اول در همین اپ حساب ساخته باشد.",
-                "Enter your friend's email or UID. Your friend must first create an account in this app.");
-        put("friend_hint", "د ملګري ایمیل یا UID", "ایمیل یا UID دوست", "Friend's email or UID");
+                "د ملګري ایمیل، موبایل نمبر یا UID ولیکئ. ملګری باید لومړی په همدې اپ کې اکاونټ جوړ کړی وي.",
+                "ایمیل، شماره موبایل یا UID دوست را بنویسید. دوست باید اول در همین اپ حساب ساخته باشد.",
+                "Enter your friend's email, mobile number or UID. Your friend must first create an account in this app.");
+        put("friend_hint", "د ملګري ایمیل / موبایل نمبر / UID", "ایمیل / شماره موبایل / UID دوست", "Friend's email / mobile / UID");
         put("start_chat", "چټ پیل کړئ", "شروع چت", "Start chat");
         put("new_group_title", "نوی ګروپ جوړ کړئ", "ساخت گروه جدید", "Create a new group");
         put("group_name_hint", "د ګروپ نوم", "نام گروه", "Group name");
-        put("group_members_hint", "د غړو ایمیلونه/UIDs (په کاما جلا کړئ)",
-                "ایمیل/UID اعضا (با کاما جدا کنید)", "Member emails/UIDs (separate with commas)");
+        put("group_members_hint", "د غړو ایمیل/نمبر/UID (په کاما جلا کړئ)",
+                "ایمیل/شماره/UID اعضا (با کاما جدا کنید)", "Member emails/numbers/UIDs (separate with commas)");
         put("create_group", "ګروپ جوړ کړئ", "ساخت گروه", "Create group");
         put("err_user_not_found",
-                "دا کارن ونه موندل شو. ډاډ ترلاسه کړئ چې ملګري په اپ کې اکاونټ جوړ کړی او ایمیل/UID سم دی.",
-                "این کاربر یافت نشد. مطمئن شوید دوست در اپ حساب ساخته و ایمیل/UID درست است.",
-                "User not found. Make sure your friend created an account in the app and the email/UID is correct.");
+                "دا کارن ونه موندل شو. ډاډ ترلاسه کړئ چې ملګري په اپ کې اکاونټ جوړ کړی او ایمیل/نمبر/UID سم دی.",
+                "این کاربر یافت نشد. مطمئن شوید دوست در اپ حساب ساخته و ایمیل/شماره/UID درست است.",
+                "User not found. Make sure your friend created an account in the app and the email/number/UID is correct.");
         put("err_self_chat", "له ځان سره چټ نه کېږي.", "با خودتان چت نمی‌شود.", "You cannot chat with yourself.");
         put("err_group_members", "لږ تر لږه یو غړی ولیکئ او د ګروپ نوم ورکړئ.",
                 "حداقل یک عضو بنویسید و نام گروه را بدهید.",
@@ -129,7 +129,7 @@ public final class L {
         put("theme", "بڼه", "ظاهر", "Theme");
         put("theme_light", "☀️ روښانه", "☀️ روشن", "☀️ Light");
         put("theme_dark", "🌙 تیاره", "🌙 تاریک", "🌙 Dark");
-        put("version", "نسخه 2.1", "نسخه 2.1", "Version 2.1");
+        put("version", "نسخه 2.2", "نسخه 2.2", "Version 2.2");
         put("not_signed_in", "لا ننوتي نه یاست.", "هنوز وارد نشده‌اید.", "You are not signed in yet.");
         put("emoji", "😊", "😊", "😊");
         // errors
@@ -237,6 +237,44 @@ public final class L {
         put("typing", "لیکل کوي…", "در حال نوشتن…", "Typing…");
         put("new_message_notif", "نوی پیغام", "پیام جدید", "New message");
         put("notif_online", "HAAND CHAT آنلاین دی", "HAAND CHAT آنلاین است", "HAAND CHAT is online");
+        // ---- v2.2: mobile-number account (no SMS) + clearer errors ----
+        put("auth_by_email", "📧 په ایمیل", "📧 با ایمیل", "📧 Email");
+        put("auth_by_phone", "📱 په موبایل نمبر", "📱 با شماره موبایل", "📱 Mobile number");
+        put("phone_hint", "موبایل نمبر (لکه 0701234567)", "شماره موبایل (مثل 0701234567)",
+                "Mobile number (e.g. 0701234567)");
+        put("phone_note",
+                "د موبایل نمبر لپاره SMS کوډ نه راځي. نمبر مو کارن نوم دی؛ پاسورډ په یاد ولرئ، ځکه د بېرته ترلاسه کولو لار نشته.",
+                "برای شماره موبایل کد SMS نمی‌آید. شماره نام کاربری شماست؛ رمز عبور را به یاد داشته باشید، چون راه بازیابی نیست.",
+                "No SMS code is sent for a mobile number. The number is your username; remember your password, there is no recovery.");
+        put("err_bad_phone",
+                "موبایل نمبر سم نه دی. سم نمبر ولیکئ، لکه 0701234567 یا +93701234567.",
+                "شماره موبایل درست نیست. شماره درست بنویسید، مثل 0701234567 یا +93701234567.",
+                "That mobile number is not valid. Enter a correct number, e.g. 0701234567 or +93701234567.");
+        put("err_phone_exists",
+                "دا موبایل نمبر لا له مخکې ثبت دی. په همدې نمبر او پاسورډ ننوځئ.",
+                "این شماره موبایل قبلاً ثبت است. با همین شماره و رمز عبور وارد شوید.",
+                "This mobile number is already registered. Log in with the same number and password.");
+        put("err_bad_login_phone",
+                "موبایل نمبر یا پاسورډ سم نه دی. که اکاونټ نه لرئ، لومړی یې جوړ کړئ.",
+                "شماره موبایل یا رمز عبور درست نیست. اگر حساب ندارید، اول بسازید.",
+                "Mobile number or password is incorrect. If you have no account, create one first.");
+        put("err_bad_login_signup_hint",
+                "ایمیل یا پاسورډ سم نه دی. که اکاونټ نه لرئ، «اکاونټ جوړول» کېکاږئ.",
+                "ایمیل یا رمز عبور درست نیست. اگر حساب ندارید، «ساخت حساب» را بزنید.",
+                "Email or password is incorrect. If you have no account, tap Create account.");
+        put("err_profile_save",
+                "اکاونټ جوړ شو، خو پروفایل خوندي نه شو. انټرنېټ وګورئ؛ په پروفایل کې بیا خوندي کړئ.",
+                "حساب ساخته شد، اما پروفایل ذخیره نشد. انترنت را بررسی کنید؛ در پروفایل دوباره ذخیره کنید.",
+                "Account created, but the profile could not be saved. Check internet and save again in Profile.");
+        put("show_password", "پاسورډ ښکاره کول", "نشان دادن رمز", "Show password");
+        put("hide_password", "پاسورډ پټول", "پنهان کردن رمز", "Hide password");
+        put("my_phone", "زما موبایل نمبر (ملګري پرې موندلای شي)",
+                "شماره موبایل من (دوستان با آن پیدایم می‌کنند)",
+                "My mobile number (friends can find me by it)");
+        put("copy_phone", "نمبر کاپي کړئ", "کاپی شماره", "Copy number");
+        put("phone_optional_hint", "موبایل نمبر (اختیاري، لکه 0701234567)",
+                "شماره موبایل (اختیاری، مثل 0701234567)",
+                "Mobile number (optional, e.g. 0701234567)");
         put("notif_note",
                 "خبرتیاوې هغه وخت راځي چې اپ خلاص یا په شا کې چلېږي. که اپ په بشپړ ډول بند شي، خبرتیا نه راځي.",
                 "اعلان‌ها وقتی می‌آیند که اپ باز یا در پس‌زمینه در حال اجرا باشد. اگر اپ کاملاً بسته شود، اعلان نمی‌آید.",

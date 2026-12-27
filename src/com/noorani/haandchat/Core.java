@@ -66,15 +66,28 @@ public final class Core {
     }
 
     /**
-     * Pick the active config: a usable saved config (user's own choice from
-     * an earlier version / advanced settings) always wins; otherwise fall
-     * back to the embedded default connection; otherwise null (setup screen).
+     * Pick the active config. The embedded default connection is the app's
+     * own Firebase project, so a saved config from an older version that
+     * points at a DIFFERENT project (or is invalid/empty) must never block
+     * the user: it falls back to the embedded default. A saved config only
+     * wins when it is for the same project, or when the user explicitly
+     * saved it in this version's advanced settings (savedExplicit).
      * Either argument may be null/empty/invalid.
      */
     public static Config chooseConfig(String savedJson, String defaultJson) {
+        return chooseConfig(savedJson, defaultJson, false);
+    }
+
+    public static Config chooseConfig(String savedJson, String defaultJson,
+                                      boolean savedExplicit) {
         Config saved = parseConfig(savedJson);
-        if (saved != null) return saved;
-        return parseConfig(defaultJson);
+        Config def = parseConfig(defaultJson);
+        if (def != null) {
+            if (saved != null && (savedExplicit
+                    || saved.projectId.equals(def.projectId))) return saved;
+            return def;
+        }
+        return saved;
     }
 
     public static boolean isValidProjectId(String id) {
@@ -96,27 +109,135 @@ public final class Core {
     }
 
     public static String normalizeEmail(String s) {
-        return normalizeDigits(s == null ? "" : s).trim().toLowerCase();
+        if (s == null) return "";
+        // Users type spaces, full-width @ / dot and Pashto/Arabic digits.
+        String e = normalizeDigits(s).trim().toLowerCase()
+                .replace('＠', '@').replace('。', '.').replace('．', '.');
+        StringBuilder b = new StringBuilder(e.length());
+        for (int i = 0; i < e.length(); i++) {
+            char ch = e.charAt(i);
+            if (!Character.isWhitespace(ch)) b.append(ch);
+        }
+        return b.toString();
     }
 
     public static boolean isValidEmail(String s) {
         if (s == null) return false;
         String e = normalizeEmail(s);
-        return e.matches("[^@\\s]+@[^@\\s]+\\.[^@\\s]{2,}");
+        return e.length() <= 254
+                && e.matches("[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}");
     }
 
     public static boolean isValidPassword(String s) {
-        return s != null && s.length() >= 6;
+        return s != null && s.length() >= 6 && s.length() <= 4096;
     }
 
-    /** Split group-member input on commas, semicolons, newlines or spaces; dedupe, keep order. */
+    /** Trim a display name to what the Firestore rules accept (name <= 80). */
+    public static String cleanName(String s) {
+        String n = s == null ? "" : s.trim();
+        return n.length() > 80 ? n.substring(0, 80).trim() : n;
+    }
+
+    // ---------------- mobile-number identity (no SMS) ----------------
+    /**
+     * Normalize a mobile number to +<country><number>, or "" if invalid.
+     * Afghan numbers are accepted as 07xxxxxxxx, 7xxxxxxxx, 937xxxxxxxx,
+     * 00937xxxxxxxx or +937xxxxxxxx (Pashto/Arabic digits and spaces,
+     * dashes, parentheses are stripped). Other countries need + or 00.
+     */
+    public static String normalizePhone(String s) {
+        if (s == null) return "";
+        String t = normalizeDigits(s).trim()
+                .replace(" ", "").replace("-", "")
+                .replace("(", "").replace(")", "").replace(".", "");
+        if (t.isEmpty() || t.contains("@")) return "";
+        String digits;
+        if (t.startsWith("+")) digits = t.substring(1);
+        else if (t.startsWith("00")) digits = t.substring(2);
+        else if (t.matches("0[0-9]{9}")) digits = "93" + t.substring(1);      // Afghan 07…
+        else if (t.matches("7[0-9]{8}")) digits = "93" + t;                    // Afghan 7…
+        else if (t.matches("93[0-9]{9}")) digits = t;                         // Afghan 937…
+        else return "";
+        if (!digits.matches("[1-9][0-9]{6,14}")) return "";
+        return "+" + digits;
+    }
+
+    public static boolean isValidPhone(String s) {
+        return !normalizePhone(s).isEmpty();
+    }
+
+    /** True when the identifier looks like a phone number, not an email/UID. */
+    public static boolean isPhoneLike(String s) {
+        if (s == null) return false;
+        String t = normalizeDigits(s).trim();
+        if (t.contains("@") || t.isEmpty()) return false;
+        String stripped = t.replace(" ", "").replace("-", "")
+                .replace("(", "").replace(")", "").replace(".", "");
+        if (!stripped.matches("\\+?[0-9]+")) return false;
+        return isValidPhone(t);
+    }
+
+    /**
+     * Internal Firebase Auth identity for a phone account. No SMS code is
+     * ever sent; the number is the username and the password is the secret.
+     */
+    public static String phoneAuthEmail(String phone) {
+        String n = normalizePhone(phone);
+        return n.isEmpty() ? "" : "p" + n.substring(1) + "@phone.haandchat.app";
+    }
+
+    public static boolean isPhoneAuthEmail(String email) {
+        String e = normalizeEmail(email);
+        return e.startsWith("p") && e.endsWith("@phone.haandchat.app")
+                && e.substring(1, e.indexOf('@')).matches("[0-9]{7,15}");
+    }
+
+    /** +93… number behind a synthetic phone email, or "" for real emails. */
+    public static String phoneFromAuthEmail(String email) {
+        if (!isPhoneAuthEmail(email)) return "";
+        String e = normalizeEmail(email);
+        return "+" + e.substring(1, e.indexOf('@'));
+    }
+
+    /** Auth email for an email-or-phone identifier; "" if neither is valid. */
+    public static String authEmailFor(String identifier, boolean phoneMode) {
+        if (phoneMode) return phoneAuthEmail(identifier);
+        String e = normalizeEmail(identifier);
+        return isValidEmail(e) ? e : "";
+    }
+
+    /** Friend-lookup identifier kind: "email", "phone" or "uid". */
+    public static String identifierKind(String identifier) {
+        String t = identifier == null ? "" : identifier.trim();
+        if (t.contains("@")) return "email";
+        if (isPhoneLike(t)) return "phone";
+        return "uid";
+    }
+
+    /** Map an auth error key to its phone-mode wording where it differs. */
+    public static String authErrorKey(String key, boolean phoneMode) {
+        if (!phoneMode || key == null) return key;
+        if ("err_email_exists".equals(key)) return "err_phone_exists";
+        if ("err_bad_login".equals(key)) return "err_bad_login_phone";
+        if ("err_bad_email".equals(key)) return "err_bad_phone";
+        return key;
+    }
+
+    /**
+     * Split group-member input on commas, semicolons or newlines (not
+     * spaces, so "+93 70 123 4567" stays one member); dedupe, keep order.
+     * Emails and phone numbers are normalized to their canonical form.
+     */
     public static List<String> parseMembers(String input) {
         List<String> out = new ArrayList<>();
         if (input == null) return out;
-        for (String part : normalizeDigits(input).split("[,;\\s]+")) {
+        for (String part : normalizeDigits(input).split("[,;\\n\\r]+")) {
             String v = part.trim();
             if (v.isEmpty()) continue;
-            String norm = v.contains("@") ? normalizeEmail(v) : v;
+            String norm;
+            if (v.contains("@")) norm = normalizeEmail(v);
+            else if (isPhoneLike(v)) norm = normalizePhone(v);
+            else norm = v;
             if (!out.contains(norm)) out.add(norm);
         }
         return out;
@@ -506,17 +627,24 @@ public final class Core {
             return "err_rules";
         if (b.contains("EMAIL_EXISTS")) return "err_email_exists";
         if (b.contains("INVALID_LOGIN_CREDENTIALS") || b.contains("EMAIL_NOT_FOUND")
-                || b.contains("INVALID_PASSWORD")) return "err_bad_login";
+                || b.contains("INVALID_PASSWORD") || b.contains("INVALID_CREDENTIAL"))
+            return "err_bad_login";
+        if (b.contains("MISSING_EMAIL")) return "err_bad_email";
+        if (b.contains("MISSING_PASSWORD")) return "err_weak_password";
         if (b.contains("WEAK_PASSWORD")) return "err_weak_password";
         if (b.contains("INVALID_EMAIL")) return "err_bad_email";
-        if (b.contains("OPERATION_NOT_ALLOWED") || b.contains("CONFIGURATION_NOT_FOUND"))
+        if (b.contains("OPERATION_NOT_ALLOWED") || b.contains("CONFIGURATION_NOT_FOUND")
+                || b.contains("PASSWORD_LOGIN_DISABLED"))
             return "err_auth_disabled";
         if (b.contains("API_KEY_INVALID") || b.contains("API key not valid")
                 || b.contains("INVALID_API_KEY")) return "err_bad_config";
-        if (b.contains("TOO_MANY_ATTEMPTS_TRY_LATER")) return "err_too_many";
+        if (b.contains("TOO_MANY_ATTEMPTS_TRY_LATER")
+                || b.contains("RESOURCE_EXHAUSTED")) return "err_too_many";
         if (b.contains("USER_DISABLED")) return "err_user_disabled";
         if (b.contains("TOKEN_EXPIRED") || b.contains("INVALID_REFRESH_TOKEN")
-                || b.contains("USER_NOT_FOUND")) return "err_session";
+                || b.contains("USER_NOT_FOUND") || b.contains("INVALID_ID_TOKEN")
+                || b.contains("ID_TOKEN_EXPIRED") || b.contains("UNAUTHENTICATED")
+                || b.contains("CREDENTIAL_TOO_OLD")) return "err_session";
         if (httpStatus == 404) return "err_not_found";
         if (httpStatus == 401 || httpStatus == 403) return "err_rules";
         if (httpStatus >= 500) return "err_server";
@@ -524,6 +652,22 @@ public final class Core {
         return "err_generic";
     }
 
+    /**
+     * Short machine code from an Auth/Firestore error body (e.g.
+     * EMAIL_EXISTS, PERMISSION_DENIED), shown next to the Pashto message
+     * so a failure is never a mystery. Sanitized, never contains secrets.
+     */
+    public static String errorCode(String body) {
+        if (body == null || body.isEmpty()) return "";
+        Matcher m = Pattern.compile(
+                "\"(?:message|status)\"\\s*:\\s*\"([A-Z][A-Z0-9_]{2,60})")
+                .matcher(body);
+        if (m.find()) return m.group(1);
+        m = Pattern.compile("\\b([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\\b").matcher(body);
+        return m.find() ? m.group(1) : "";
+    }
+
     public static final List<String> CONFIG_KEYS = Arrays.asList(
             "apiKey", "projectId", "authDomain", "storageBucket", "messagingSenderId", "appId");
 }
+

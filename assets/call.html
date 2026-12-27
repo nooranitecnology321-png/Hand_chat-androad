@@ -17,7 +17,8 @@
 </style>
 </head>
 <body>
-<video id="remote" autoplay playsinline></video>
+<video id="remote" autoplay playsinline muted></video>
+<audio id="remoteAudio" autoplay></audio>
 <div id="voiceBg"><div class="circle">📞</div></div>
 <video id="local" autoplay playsinline muted></video>
 <script>
@@ -48,7 +49,14 @@ function makePeer() {
   };
   pc.ontrack = function (e) {
     var v = document.getElementById("remote");
-    if (e.streams && e.streams[0]) v.srcObject = e.streams[0];
+    var a = document.getElementById("remoteAudio");
+    if (e.streams && e.streams[0]) {
+      v.srcObject = e.streams[0];
+      a.srcObject = e.streams[0];
+      // Hidden/muted video must not swallow call audio: audio element plays it.
+      var pr = a.play(); if (pr && pr.catch) pr.catch(function () {});
+      var pv = v.play(); if (pv && pv.catch) pv.catch(function () {});
+    }
     bridge("onState", "track");
   };
   pc.onconnectionstatechange = function () {

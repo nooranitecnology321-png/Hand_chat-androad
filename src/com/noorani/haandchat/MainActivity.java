@@ -72,7 +72,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * HAAND CHAT v2.0 — original WhatsApp-style chat UI (not a copy of WhatsApp assets).
+ * HAAND CHAT v2.2 — original WhatsApp-style chat UI (not a copy of WhatsApp assets).
  * Real online chat, groups, photo/voice/file messages and 1-to-1 WebRTC
  * voice/video calls (Firestore signaling) through the user's own Firebase
  * project (Auth + Firestore REST, free Spark plan). No fake users, messages,
@@ -89,7 +89,13 @@ public class MainActivity extends Activity {
     private String screen = "setup";   // setup | auth | guide | main | chat | newchat | newgroup | call | incoming
     private String guideReturn = "setup";
     private String tab = "chats";      // chats | status | calls | profile
-    private boolean authSignup = false;
+    private boolean authSignup = true;   // new users land on Create account
+    private boolean authByPhone = false; // email vs mobile-number account
+    private boolean authBusy = false;
+    private boolean actionBusy = false;
+    private boolean resumed = false;
+    private final java.util.Map<String, String> draftsByChat = new HashMap<>();
+    private long lastReadMarkAt = 0;
     private String searchQuery = "";
 
     private List<Map<String, Object>> chats = new ArrayList<>();
@@ -140,6 +146,7 @@ public class MainActivity extends Activity {
     private String playingMsgId = "";
 
     private static final int REQ_PERMS = 41;
+    private static final int REQ_NOTIF = 44;
     private static final int REQ_IMAGE = 42;
     private static final int REQ_FILE = 43;
     private Runnable pendingAfterPerms;
@@ -158,6 +165,7 @@ public class MainActivity extends Activity {
         prefs = getSharedPreferences("haandchat", MODE_PRIVATE);
         lang = prefs.getString("lang", L.PS);
         dark = prefs.getBoolean("dark", false);
+        authByPhone = prefs.getBoolean("auth_by_phone", false);
         loadConfig();
         ensureApi();
         if (cfg == null || !cfg.isUsable()) screen = "setup";
@@ -207,6 +215,9 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        resumed = true;
+        if ("chat".equals(screen) && openChat != null)
+            prefs.edit().putString("foreground_chat_id", Core.s(openChat, "_id")).apply();
         if (api != null && api.signedIn()) {
             NotifyService.start(this);
             setPresenceAsync(true);
@@ -215,6 +226,9 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        resumed = false;
+        saveDraft();
+        prefs.edit().remove("foreground_chat_id").apply();
         if (api != null && api.signedIn() && activeCall == null) setPresenceAsync(false);
         super.onPause();
     }
@@ -237,6 +251,8 @@ public class MainActivity extends Activity {
         } else if ("incoming".equals(screen)) {
             rejectIncomingCall();
         } else if ("chat".equals(screen) || "newchat".equals(screen) || "newgroup".equals(screen)) {
+            saveDraft();
+            prefs.edit().remove("foreground_chat_id").apply();
             screen = "main"; tab = "chats"; render(); loadChats(true);
         } else if ("guide".equals(screen)) {
             screen = guideReturn; render();
@@ -249,9 +265,35 @@ public class MainActivity extends Activity {
 
     // ---------------- prefs / config / session ----------------
     private void loadConfig() {
-        // Saved config (earlier version / advanced settings) wins; otherwise
-        // the embedded default connection makes the app open pre-connected.
-        cfg = Core.chooseConfig(prefs.getString("cfg_json", ""), DefaultConfig.JSON);
+        // Embedded default is the app's own project: a saved config for a
+        // different project from an older version falls back to it (unless
+        // explicitly saved in advanced settings). See Core.chooseConfig.
+        String savedJson = prefs.getString("cfg_json", "");
+        cfg = Core.chooseConfig(savedJson, DefaultConfig.JSON,
+                prefs.getBoolean("cfg_explicit", false));
+        // A session from another project can never work with this config:
+        // drop it so the user lands on the account screen, not an error.
+        if (cfg != null) {
+            String sessionProject = prefs.getString("session_project", "");
+            Core.Config savedCfg = Core.parseConfig(savedJson);
+            boolean stale = (!sessionProject.isEmpty()
+                    && !sessionProject.equals(cfg.projectId))
+                    || (sessionProject.isEmpty() && savedCfg != null
+                        && !savedCfg.projectId.equals(cfg.projectId)
+                        && !prefs.getString("uid", "").isEmpty());
+            if (stale) {
+                prefs.edit().remove("idToken").remove("refreshToken")
+                        .remove("uid").remove("email")
+                        .remove("session_project").apply();
+            }
+        }
+    }
+
+    private void saveDraft() {
+        if ("chat".equals(screen) && openChat != null && messageInput != null) {
+            draftsByChat.put(Core.s(openChat, "_id"),
+                    messageInput.getText().toString());
+        }
     }
 
     private void ensureApi() {
@@ -262,13 +304,15 @@ public class MainActivity extends Activity {
         api.setTokenListener((idToken, refreshToken, uid, email) ->
                 prefs.edit().putString("idToken", idToken)
                         .putString("refreshToken", refreshToken)
-                        .putString("uid", uid).putString("email", email).apply());
+                        .putString("uid", uid).putString("email", email)
+                        .putString("session_project", cfg == null ? "" : cfg.projectId)
+                        .apply());
     }
 
     private void clearSession() {
         NotifyService.stop(this);
         prefs.edit().remove("idToken").remove("refreshToken")
-                .remove("uid").remove("email").apply();
+                .remove("uid").remove("email").remove("session_project").apply();
         chats.clear(); statuses.clear(); messages.clear();
         myProfile = null; openChat = null;
         chatsLoaded = false; statusLoaded = false;
@@ -281,8 +325,19 @@ public class MainActivity extends Activity {
         String n = prefs.getString("myName", "");
         if (n != null && !n.isEmpty()) return n;
         String e = api == null ? "" : api.email();
+        String phone = Core.phoneFromAuthEmail(e);
+        if (!phone.isEmpty()) return phone;
         int at = e.indexOf('@');
         return at > 0 ? e.substring(0, at) : e;
+    }
+
+    /** What to show as my identity: phone number for phone accounts, else email. */
+    private String myIdentity() {
+        if (myProfile != null && !Core.s(myProfile, "phone").isEmpty())
+            return Core.s(myProfile, "phone");
+        String e = api == null ? "" : api.email();
+        String phone = Core.phoneFromAuthEmail(e);
+        return phone.isEmpty() ? e : phone;
     }
 
     private String t(String key) { return L.t(lang, key); }
@@ -431,13 +486,24 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    private void showError(String key) {
+    private void showError(String key) { showError(key, ""); }
+
+    private void showError(String key, String code) {
         if ("err_session".equals(key)) {
             clearSession();
+            authSignup = false;
             screen = "auth";
             render();
         }
-        toast(t(key));
+        String msg = t(key);
+        // Never a mystery failure: show the server code for vague errors.
+        if (code != null && !code.isEmpty()
+                && ("err_generic".equals(key) || "err_server".equals(key)
+                    || "err_rules".equals(key) || "err_not_found".equals(key)
+                    || "err_bad_config".equals(key))) {
+            msg += "\n(" + code + ")";
+        }
+        toast(msg);
     }
 
     // ---------------- async ----------------
@@ -450,7 +516,7 @@ public class MainActivity extends Activity {
                 task.run();
                 handler.post(onOk);
             } catch (FirebaseApi.ApiException e) {
-                handler.post(() -> showError(e.key));
+                handler.post(() -> { actionBusy = false; showError(e.key, e.code); });
             } catch (Exception e) {
                 handler.post(() -> showError("err_generic"));
             }
@@ -492,7 +558,7 @@ public class MainActivity extends Activity {
                         && !"call".equals(screen) && !"incoming".equals(screen)) {
                     checkIncomingCalls();
                 }
-                setPresenceAsync(true);
+                if (resumed) setPresenceAsync(true);
             }
             handler.postDelayed(globalPoller, 30000);
         };
@@ -528,12 +594,19 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                         != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_PERMS);
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
         }
     }
 
+    private String pendingDeniedKey = "err_call_perm";
+
     /** Run action now if perms granted, else request and run after grant. */
     private void withPermissions(String[] perms, Runnable action) {
+        withPermissions(perms, action, "err_call_perm");
+    }
+
+    private void withPermissions(String[] perms, Runnable action, String deniedKey) {
+        pendingDeniedKey = deniedKey;
         boolean all = true;
         for (String p : perms) {
             if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) all = false;
@@ -552,7 +625,7 @@ public class MainActivity extends Activity {
         Runnable action = pendingAfterPerms;
         pendingAfterPerms = null;
         if (all) action.run();
-        else toast(t("err_call_perm"));
+        else toast(t(pendingDeniedKey));
     }
 
     // ---------------- root render ----------------
@@ -667,7 +740,8 @@ public class MainActivity extends Activity {
             if (parsed == null) { toast(t("err_config_parse")); return; }
             boolean projectChanged = cfg != null && !cfg.projectId.equals(parsed.projectId);
             cfg = parsed;
-            prefs.edit().putString("cfg_json", Json.write(cfg.toMap())).apply();
+            prefs.edit().putString("cfg_json", Json.write(cfg.toMap()))
+                    .putBoolean("cfg_explicit", true).apply();
             if (projectChanged) clearSession(); else ensureApi();
             toast(t("saved"));
             screen = (api != null && api.signedIn()) ? "main" : "auth";
@@ -683,7 +757,7 @@ public class MainActivity extends Activity {
             restore.setOnClickListener(v -> {
                 Core.Config def = Core.parseConfig(DefaultConfig.JSON);
                 boolean projectChanged = cfg != null && !cfg.projectId.equals(def.projectId);
-                prefs.edit().remove("cfg_json").apply();
+                prefs.edit().remove("cfg_json").remove("cfg_explicit").apply();
                 cfg = def;
                 if (projectChanged) clearSession(); else ensureApi();
                 toast(t("saved"));
@@ -734,62 +808,188 @@ public class MainActivity extends Activity {
         root.addView(header(t("app_name"), t("tagline"), null, null));
         LinearLayout c = column(16);
         c.addView(tv(t("welcome"), 24, col("text"), true));
-        TextView sub = tv(authSignup ? t("signup") : t("login"), 16, col("sub"), false);
-        sub.setPadding(0, dp(4), 0, dp(16));
-        c.addView(sub);
+        // Create-account / Log-in tabs: both visible, no hidden toggle.
+        LinearLayout modeRow = new LinearLayout(this);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button signupTab = btn(t("signup"),
+                authSignup ? col("accent") : col("surface"),
+                authSignup ? Color.WHITE : col("accent"));
+        signupTab.setOnClickListener(v -> { authSignup = true; render(); });
+        Button loginTab = btn(t("login"),
+                !authSignup ? col("accent") : col("surface"),
+                !authSignup ? Color.WHITE : col("accent"));
+        loginTab.setOnClickListener(v -> { authSignup = false; render(); });
+        LinearLayout.LayoutParams mp1 = lp(0, dp(52)); mp1.weight = 1;
+        mp1.setMargins(0, dp(12), dp(6), dp(10));
+        LinearLayout.LayoutParams mp2 = lp(0, dp(52)); mp2.weight = 1;
+        mp2.setMargins(dp(6), dp(12), 0, dp(10));
+        modeRow.addView(signupTab, mp1);
+        modeRow.addView(loginTab, mp2);
+        c.addView(modeRow);
+        // Email / mobile-number tabs.
+        LinearLayout idRow = new LinearLayout(this);
+        idRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button emailTab = btn(t("auth_by_email"),
+                !authByPhone ? col("accent") : col("surface"),
+                !authByPhone ? Color.WHITE : col("accent"));
+        emailTab.setOnClickListener(v -> {
+            authByPhone = false;
+            prefs.edit().putBoolean("auth_by_phone", false).apply();
+            render();
+        });
+        Button phoneTab = btn(t("auth_by_phone"),
+                authByPhone ? col("accent") : col("surface"),
+                authByPhone ? Color.WHITE : col("accent"));
+        phoneTab.setOnClickListener(v -> {
+            authByPhone = true;
+            prefs.edit().putBoolean("auth_by_phone", true).apply();
+            render();
+        });
+        LinearLayout.LayoutParams ip1 = lp(0, dp(50)); ip1.weight = 1;
+        ip1.setMargins(0, 0, dp(6), dp(12));
+        LinearLayout.LayoutParams ip2 = lp(0, dp(50)); ip2.weight = 1;
+        ip2.setMargins(dp(6), 0, 0, dp(12));
+        idRow.addView(emailTab, ip1);
+        idRow.addView(phoneTab, ip2);
+        c.addView(idRow);
+
         LinearLayout form = card();
         EditText nameIn = input(t("name_hint"), false, false, false);
         if (authSignup) form.addView(nameIn, lpM(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 10));
-        EditText emailIn = input(t("email_hint"), false, false, true);
-        form.addView(emailIn, lpM(ViewGroup.LayoutParams.MATCH_PARENT,
+        EditText idIn = input(t(authByPhone ? "phone_hint" : "email_hint"),
+                false, false, !authByPhone);
+        if (authByPhone) idIn.setInputType(InputType.TYPE_CLASS_PHONE);
+        form.addView(idIn, lpM(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 10));
         EditText passIn = input(t("password_hint"), false, true, false);
         form.addView(passIn, lpM(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 14));
-        Button submit = primaryBtn(authSignup ? t("signup") : t("login"));
-        submit.setOnClickListener(v -> {
-            String name = nameIn.getText().toString().trim();
-            String email = Core.normalizeEmail(emailIn.getText().toString());
-            String pass = passIn.getText().toString();
-            if (!Core.isValidEmail(email)) { toast(t("err_bad_email")); return; }
-            if (!Core.isValidPassword(pass)) { toast(t("err_weak_password")); return; }
-            if (authSignup && name.isEmpty()) { toast(t("err_fill_fields")); return; }
-            final boolean signup = authSignup;
-            async(true, () -> {
-                if (signup) api.signUp(email, pass); else api.signIn(email, pass);
-                // Create/refresh the public profile so friends can find this user.
-                Map<String, Object> existing = null;
-                try { existing = api.myProfile(); } catch (FirebaseApi.ApiException ignored) { }
-                String useName = signup ? name
-                        : (existing != null && !Core.s(existing, "name").isEmpty()
-                            ? Core.s(existing, "name") : name);
-                String about = existing != null ? Core.s(existing, "about") : "";
-                api.upsertProfile(useName, about);
-                myProfile = api.myProfile();
-                if (myProfile != null)
-                    prefs.edit().putString("myName", Core.s(myProfile, "name")).apply();
-            }, () -> {
-                screen = "main"; tab = "chats"; render();
-                loadChats(false);
-                NotifyService.start(this); setPresenceAsync(true);
-                requestNotificationPermission();
-            });
+                ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 6));
+        Button showPass = ghostBtn(t("show_password"));
+        final boolean[] passShown = {false};
+        showPass.setOnClickListener(v -> {
+            passShown[0] = !passShown[0];
+            int sel = passIn.getSelectionStart();
+            passIn.setInputType(InputType.TYPE_CLASS_TEXT
+                    | (passShown[0] ? InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                                    : InputType.TYPE_TEXT_VARIATION_PASSWORD));
+            passIn.setSelection(Math.max(0, Math.min(sel, passIn.length())));
+            showPass.setText(t(passShown[0] ? "hide_password" : "show_password"));
         });
+        form.addView(showPass, lpM(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 10));
+        if (authByPhone) {
+            TextView note = tv(t("phone_note"), 13, col("sub"), false);
+            note.setPadding(0, 0, 0, dp(12));
+            form.addView(note);
+        }
+        Button submit = primaryBtn(authSignup ? t("signup") : t("login"));
+        submit.setOnClickListener(v -> submitAuth(nameIn, idIn, passIn));
         form.addView(submit, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
         c.addView(form);
-        Button toggle = ghostBtn(authSignup ? t("have_account") : t("no_account"));
-        toggle.setOnClickListener(v -> { authSignup = !authSignup; render(); });
-        c.addView(toggle, lpM(ViewGroup.LayoutParams.MATCH_PARENT, dp(52), 0, 12, 0, 10));
         Button guide = ghostBtn(t("guide"));
         guide.setOnClickListener(v -> { guideReturn = "auth"; screen = "guide"; render(); });
-        c.addView(guide, lpM(ViewGroup.LayoutParams.MATCH_PARENT, dp(52), 0, 0, 0, 10));
+        c.addView(guide, lpM(ViewGroup.LayoutParams.MATCH_PARENT, dp(52), 0, 12, 0, 10));
         Button change = ghostBtn(t("change_config"));
         change.setOnClickListener(v -> { screen = "setup"; render(); });
         c.addView(change, lpM(ViewGroup.LayoutParams.MATCH_PARENT, dp(52), 0, 0, 0, 10));
         c.addView(languageRow());
         root.addView(scrollOf(c));
         return root;
+    }
+
+    private void submitAuth(EditText nameIn, EditText idIn, EditText passIn) {
+        if (authBusy) return;
+        if (api == null) { screen = "setup"; render(); return; }
+        final boolean signup = authSignup;
+        final boolean byPhone = authByPhone;
+        final String name = Core.cleanName(nameIn.getText().toString());
+        final String identifier = idIn.getText().toString().trim();
+        String pass = passIn.getText().toString();
+        while (pass.endsWith("\n") || pass.endsWith("\r"))
+            pass = pass.substring(0, pass.length() - 1);
+        final String password = pass;
+        if (signup && name.isEmpty()) { toast(t("err_fill_fields")); return; }
+        final String authEmail = Core.authEmailFor(identifier, byPhone);
+        if (authEmail.isEmpty()) {
+            toast(t(byPhone ? "err_bad_phone" : "err_bad_email"));
+            return;
+        }
+        if (!Core.isValidPassword(password)) { toast(t("err_weak_password")); return; }
+        final String phone = byPhone ? Core.normalizePhone(identifier) : "";
+        authBusy = true;
+        toast(t("loading"));
+        exec.execute(() -> {
+            String profileErrorKey = "";
+            try {
+                if (signup) {
+                    try {
+                        api.signUp(authEmail, password);
+                    } catch (FirebaseApi.ApiException e) {
+                        // Account may already exist (earlier attempt whose
+                        // profile write failed, double tap, lost response):
+                        // if the same password logs in, it is their account.
+                        if (!"err_email_exists".equals(e.key)) throw e;
+                        api.signIn(authEmail, password);
+                    }
+                } else {
+                    api.signIn(authEmail, password);
+                }
+                // Profile: create/refresh, but a profile failure must never
+                // strand a signed-in user on the auth screen.
+                try {
+                    Map<String, Object> existing = null;
+                    boolean fetchFailed = false;
+                    try { existing = api.myProfile(); }
+                    catch (FirebaseApi.ApiException fe) { fetchFailed = true; }
+                    if (signup || existing == null) {
+                        String useName = !name.isEmpty() ? name
+                                : (existing != null
+                                    && !Core.s(existing, "name").isEmpty()
+                                    ? Core.s(existing, "name") : myName());
+                        String about = existing != null ? Core.s(existing, "about") : "";
+                        String phoneArg = byPhone ? phone
+                                : (existing != null
+                                    && !Core.s(existing, "phone").isEmpty()
+                                    ? null : "");
+                        if (!fetchFailed || signup)
+                            api.upsertProfile(useName, about, phoneArg);
+                    } else {
+                        api.setPresence(true);
+                    }
+                    myProfile = api.myProfile();
+                    if (myProfile != null && !Core.s(myProfile, "name").isEmpty())
+                        prefs.edit().putString("myName",
+                                Core.s(myProfile, "name")).apply();
+                    else if (!name.isEmpty())
+                        prefs.edit().putString("myName", name).apply();
+                } catch (FirebaseApi.ApiException pe) {
+                    profileErrorKey = "err_profile_save";
+                }
+                final String warnKey = profileErrorKey;
+                handler.post(() -> {
+                    authBusy = false;
+                    screen = "main"; tab = "chats"; render();
+                    loadChats(false);
+                    NotifyService.start(this); setPresenceAsync(true);
+                    requestNotificationPermission();
+                    if (!warnKey.isEmpty()) toast(t(warnKey));
+                });
+            } catch (FirebaseApi.ApiException e) {
+                handler.post(() -> {
+                    authBusy = false;
+                    String key = Core.authErrorKey(e.key, byPhone);
+                    if (!signup && "err_bad_login".equals(key))
+                        key = "err_bad_login_signup_hint";
+                    showError(key, e.code);
+                });
+            } catch (Exception e) {
+                handler.post(() -> {
+                    authBusy = false;
+                    showError("err_generic");
+                });
+            }
+        });
     }
 
     private View guideView() {
@@ -986,9 +1186,13 @@ public class MainActivity extends Activity {
     }
 
     private void openChatScreen(Map<String, Object> chat) {
+        saveDraft();
         openChat = chat;
         messages = new ArrayList<>();
+        otherProfile = null;
         emojiOpen = false;
+        draftText = draftsByChat.getOrDefault(Core.s(chat, "_id"), "");
+        prefs.edit().putString("foreground_chat_id", Core.s(chat, "_id")).apply();
         screen = "chat";
         render();
         loadMessages(false);
@@ -1006,11 +1210,14 @@ public class MainActivity extends Activity {
         form.addView(statusIn);
         Button post = primaryBtn(t("post_status"));
         post.setOnClickListener(v -> {
+            if (actionBusy) return;
             String text = statusIn.getText().toString().trim();
             if (text.isEmpty()) { toast(t("err_message_empty")); return; }
             if (text.length() > 500) text = text.substring(0, 500);
             final String ft = text;
+            actionBusy = true;
             async(true, () -> api.postStatus(myName(), ft), () -> {
+                actionBusy = false;
                 toast(t("saved"));
                 loadStatuses(false);
             });
@@ -1227,7 +1434,7 @@ public class MainActivity extends Activity {
         headTexts.setOrientation(LinearLayout.VERTICAL);
         headTexts.setPadding(dp(14), 0, 0, 0);
         headTexts.addView(tv(myName(), 20, col("text"), true));
-        headTexts.addView(tv(api.email(), 14, col("sub"), false));
+        headTexts.addView(tv(myIdentity(), 14, col("sub"), false));
         String about = myProfile == null ? "" : Core.s(myProfile, "about");
         if (!about.isEmpty()) headTexts.addView(tv(about, 14, col("sub"), false));
         headRow.addView(headTexts);
@@ -1242,14 +1449,26 @@ public class MainActivity extends Activity {
         EditText aboutIn = input(t("about_hint"), false, false, false);
         aboutIn.setText(about);
         edit.addView(aboutIn, lpM(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 10));
+        EditText phoneIn = input(t("phone_optional_hint"), false, false, false);
+        phoneIn.setInputType(InputType.TYPE_CLASS_PHONE);
+        String myPhone = myProfile == null ? "" : Core.s(myProfile, "phone");
+        if (myPhone.isEmpty()) myPhone = Core.phoneFromAuthEmail(api.email());
+        phoneIn.setText(myPhone);
+        edit.addView(phoneIn, lpM(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 12));
         Button saveP = primaryBtn(t("save_profile"));
         saveP.setOnClickListener(v -> {
-            String name = nameIn.getText().toString().trim();
+            String name = Core.cleanName(nameIn.getText().toString());
             String ab = aboutIn.getText().toString().trim();
+            String phoneRaw = phoneIn.getText().toString().trim();
             if (name.isEmpty()) { toast(t("err_fill_fields")); return; }
+            if (!phoneRaw.isEmpty() && !Core.isValidPhone(phoneRaw)) {
+                toast(t("err_bad_phone")); return;
+            }
+            final String phoneArg = phoneRaw.isEmpty() ? "" : Core.normalizePhone(phoneRaw);
             async(true, () -> {
-                api.upsertProfile(name, ab);
+                api.upsertProfile(name, ab, phoneArg);
                 myProfile = api.myProfile();
                 prefs.edit().putString("myName", name).apply();
             }, () -> { toast(t("saved")); render(); });
@@ -1268,8 +1487,9 @@ public class MainActivity extends Activity {
         idRow.setOrientation(LinearLayout.HORIZONTAL);
         Button copyUid = ghostBtn(t("copy_uid"));
         copyUid.setOnClickListener(v -> copyText("UID", api.uid()));
-        Button copyEmail = ghostBtn(t("copy_email"));
-        copyEmail.setOnClickListener(v -> copyText("Email", api.email()));
+        boolean phoneAccount = Core.isPhoneAuthEmail(api.email());
+        Button copyEmail = ghostBtn(t(phoneAccount ? "copy_phone" : "copy_email"));
+        copyEmail.setOnClickListener(v -> copyText("Identity", myIdentity()));
         LinearLayout.LayoutParams ip1 = lp(0, dp(48)); ip1.weight = 1;
         ip1.setMargins(0, 0, dp(6), 0);
         LinearLayout.LayoutParams ip2 = lp(0, dp(48)); ip2.weight = 1;
@@ -1337,10 +1557,17 @@ public class MainActivity extends Activity {
         exec.execute(() -> {
             try {
                 Map<String, Object> p = api.myProfile();
+                if (p == null) {
+                    String phone = Core.phoneFromAuthEmail(api.email());
+                    api.upsertProfile(myName(), "", phone.isEmpty() ? "" : phone);
+                    p = api.myProfile();
+                }
+                final Map<String, Object> profile = p;
                 handler.post(() -> {
-                    if (p != null) {
-                        myProfile = p;
-                        prefs.edit().putString("myName", Core.s(p, "name")).apply();
+                    Map<String, Object> p2 = profile;
+                    if (p2 != null) {
+                        myProfile = p2;
+                        prefs.edit().putString("myName", Core.s(p2, "name")).apply();
                         if ("main".equals(screen) && "profile".equals(tab)) render();
                     }
                 });
@@ -1446,8 +1673,10 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 12));
         Button start = primaryBtn(t("start_chat"));
         start.setOnClickListener(v -> {
+            if (actionBusy) return;
             String id = friendIn.getText().toString().trim();
             if (id.isEmpty()) { toast(t("err_fill_fields")); return; }
+            actionBusy = true;
             final Map<String, Object>[] holder = new Map[1];
             async(true, () -> {
                 Map<String, Object> other = api.findUser(id);
@@ -1457,6 +1686,7 @@ public class MainActivity extends Activity {
                 Map<String, Object> me = ensureMyProfile();
                 holder[0] = api.openPrivateChat(me, other);
             }, () -> {
+                actionBusy = false;
                 loadChats(true);
                 openChatScreen(holder[0]);
             });
@@ -1483,9 +1713,11 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 12));
         Button create = primaryBtn(t("create_group"));
         create.setOnClickListener(v -> {
+            if (actionBusy) return;
             String name = nameIn.getText().toString().trim();
             List<String> ids = Core.parseMembers(membersIn.getText().toString());
             if (name.isEmpty() || ids.isEmpty()) { toast(t("err_group_members")); return; }
+            actionBusy = true;
             final Map<String, Object>[] holder = new Map[1];
             async(true, () -> {
                 List<Map<String, Object>> others = new ArrayList<>();
@@ -1498,6 +1730,7 @@ public class MainActivity extends Activity {
                     throw new FirebaseApi.ApiException("err_group_members", 400);
                 holder[0] = api.createGroup(name, ensureMyProfile(), others);
             }, () -> {
+                actionBusy = false;
                 loadChats(true);
                 openChatScreen(holder[0]);
             });
@@ -1511,7 +1744,8 @@ public class MainActivity extends Activity {
     private Map<String, Object> ensureMyProfile() throws FirebaseApi.ApiException {
         Map<String, Object> me = api.myProfile();
         if (me == null) {
-            api.upsertProfile(myName(), "");
+            String phone = Core.phoneFromAuthEmail(api.email());
+            api.upsertProfile(myName(), "", phone.isEmpty() ? "" : phone);
             me = api.myProfile();
         }
         if (me != null) myProfile = me;
@@ -1539,6 +1773,8 @@ public class MainActivity extends Activity {
         back.setTextSize(20);
         back.setContentDescription(t("back"));
         back.setOnClickListener(v -> {
+            saveDraft();
+            prefs.edit().remove("foreground_chat_id").apply();
             screen = "main"; tab = "chats"; render(); loadChats(true);
         });
         h.addView(back, lp(dp(48), dp(48)));
@@ -1718,6 +1954,14 @@ public class MainActivity extends Activity {
     /** Mark incoming messages read + chat readAt (unread badge / ticks). */
     private void markOpenChatRead(String chatId, List<Map<String, Object>> rows) {
         if (api == null || !api.signedIn()) return;
+        boolean anyNew = false;
+        for (Map<String, Object> msg : rows) {
+            if (Core.needsReadMark(msg, api.uid())
+                    && !markedReadIds.contains(Core.s(msg, "_id"))) { anyNew = true; break; }
+        }
+        long nowMs = System.currentTimeMillis();
+        if (!anyNew && nowMs - lastReadMarkAt < 30000) return;
+        lastReadMarkAt = nowMs;
         exec.execute(() -> {
             int marked = 0;
             for (Map<String, Object> msg : rows) {
@@ -1769,6 +2013,7 @@ public class MainActivity extends Activity {
         final String ft = text;
         final String chatId = Core.s(openChat, "_id");
         draftText = "";
+        draftsByChat.remove(chatId);
         messageInput.setText("");
         final Map<String, Object>[] holder = new Map[1];
         exec.execute(() -> {
@@ -1776,7 +2021,7 @@ public class MainActivity extends Activity {
                 holder[0] = api.sendMessage(chatId, myName(), ft, "text");
                 handler.post(() -> {
                     if (holder[0] != null) {
-                        messages.add(holder[0]);
+                        addMessageUnique(holder[0]);
                         renderMessages();
                     }
                     loadMessages(true);
@@ -1790,8 +2035,24 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void addMessageUnique(Map<String, Object> msg) {
+        String id = Core.s(msg, "_id");
+        for (Map<String, Object> m : messages) {
+            if (id.equals(Core.s(m, "_id"))) return;
+        }
+        messages.add(msg);
+        Core.sortByCreatedAsc(messages);
+    }
+
     private void renderMessages() {
         if (messagesBox == null) return;
+        boolean nearBottom = true;
+        if (messagesScroll != null && messagesScroll.getChildCount() > 0) {
+            View child = messagesScroll.getChildAt(0);
+            nearBottom = messagesScroll.getScrollY() + messagesScroll.getHeight()
+                    >= child.getHeight() - dp(240);
+        }
+        final boolean scrollDown = nearBottom;
         messagesBox.removeAllViews();
         if (messages.isEmpty()) {
             TextView empty = tv(t("no_messages"), 15, col("sub"), false);
@@ -1875,7 +2136,7 @@ public class MainActivity extends Activity {
             wrap.addView(bubble, bp);
             messagesBox.addView(wrap);
         }
-        if (messagesScroll != null)
+        if (messagesScroll != null && scrollDown)
             messagesScroll.post(() -> messagesScroll.fullScroll(View.FOCUS_DOWN));
     }
 
@@ -1941,8 +2202,19 @@ public class MainActivity extends Activity {
         exec.execute(() -> {
             try {
                 Bitmap bmp;
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
                 try (InputStream in = getContentResolver().openInputStream(uri)) {
-                    bmp = BitmapFactory.decodeStream(in);
+                    BitmapFactory.decodeStream(in, null, bounds);
+                }
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                opts.inSampleSize = 1;
+                while (Math.max(bounds.outWidth, bounds.outHeight)
+                        / (opts.inSampleSize * 2) >= 1024) {
+                    opts.inSampleSize *= 2;
+                }
+                try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    bmp = BitmapFactory.decodeStream(in, null, opts);
                 }
                 if (bmp == null) throw new FirebaseApi.ApiException("err_media", 400);
                 int maxDim = 1024;
@@ -1965,7 +2237,7 @@ public class MainActivity extends Activity {
                 String b64 = Base64.encodeToString(jpeg, Base64.NO_WRAP);
                 Map<String, Object> saved = api.sendMediaMessage(chatId, myName(), "image",
                         "", b64, "image/jpeg", 0, t("preview_photo"));
-                handler.post(() -> { messages.add(saved); renderMessages(); loadMessages(true); });
+                handler.post(() -> { addMessageUnique(saved); renderMessages(); loadMessages(true); });
             } catch (FirebaseApi.ApiException e) {
                 handler.post(() -> showError(e.key));
             } catch (Exception e) {
@@ -2003,7 +2275,7 @@ public class MainActivity extends Activity {
                 Map<String, Object> saved = api.sendMediaMessage(chatId, myName(), "file",
                         name, b64, mime == null ? "application/octet-stream" : mime, 0,
                         t("preview_file") + " " + name);
-                handler.post(() -> { messages.add(saved); renderMessages(); loadMessages(true); });
+                handler.post(() -> { addMessageUnique(saved); renderMessages(); loadMessages(true); });
             } catch (FirebaseApi.ApiException e) {
                 handler.post(() -> showError(e.key));
             } catch (Exception e) {
@@ -2018,7 +2290,8 @@ public class MainActivity extends Activity {
                 byte[] bytes = Base64.decode(Core.s(msg, "data"), Base64.DEFAULT);
                 String name = Core.s(msg, "text");
                 if (name.isEmpty()) name = "haand-file";
-                name = name.replaceAll("[/\\\\]", "_");
+                name = name.replaceAll("[/\\\\]", "_").replaceAll("^\\.+", "_");
+                if (name.trim().isEmpty()) name = "haand-file";
                 if (Build.VERSION.SDK_INT >= 29) {
                     android.content.ContentValues cv = new android.content.ContentValues();
                     cv.put(MediaStore.Downloads.DISPLAY_NAME, name);
@@ -2045,6 +2318,9 @@ public class MainActivity extends Activity {
 
     // ---------------- v2: voice messages ----------------
     private void startRecording() {
+        saveDraft();
+        draftText = draftsByChat.getOrDefault(
+                openChat == null ? "" : Core.s(openChat, "_id"), "");
         withPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, () -> {
             try {
                 recordFile = new File(getCacheDir(), "voice-" + System.currentTimeMillis() + ".m4a");
@@ -2071,7 +2347,7 @@ public class MainActivity extends Activity {
                 recording = false;
                 toast(t("err_mic_perm"));
             }
-        });
+        }, "err_mic_perm");
     }
 
     private void stopRecording(boolean send) {
@@ -2086,6 +2362,9 @@ public class MainActivity extends Activity {
         try {
             if (recorder != null) { recorder.release(); recorder = null; }
         } catch (Exception ignored) { }
+        saveDraft();
+        draftText = draftsByChat.getOrDefault(
+                openChat == null ? "" : Core.s(openChat, "_id"), "");
         if ("chat".equals(screen)) render();
         if (!send || recordFile == null || !recordFile.exists() || openChat == null) return;
         final String chatId = Core.s(openChat, "_id");
@@ -2101,7 +2380,7 @@ public class MainActivity extends Activity {
                 String b64 = Base64.encodeToString(bytes, Base64.NO_WRAP);
                 Map<String, Object> saved = api.sendMediaMessage(chatId, myName(), "voice",
                         "", b64, "audio/mp4", durSec, t("preview_voice"));
-                handler.post(() -> { messages.add(saved); renderMessages(); loadMessages(true); });
+                handler.post(() -> { addMessageUnique(saved); renderMessages(); loadMessages(true); });
             } catch (FirebaseApi.ApiException e) {
                 handler.post(() -> showError(e.key));
             } catch (Exception e) {
@@ -2166,6 +2445,7 @@ public class MainActivity extends Activity {
 
     private void showIncomingCall(Map<String, Object> call) {
         incomingCall = call;
+        prefs.edit().putString("incoming_call_id", Core.s(call, "_id")).apply();
         screen = "incoming";
         render();
         startRinging();
@@ -2176,6 +2456,7 @@ public class MainActivity extends Activity {
                     && Core.callTimedOut(call, System.currentTimeMillis())) {
                 stopRinging();
                 incomingCall = null;
+                prefs.edit().remove("incoming_call_id").apply();
                 screen = "main"; tab = "calls"; render(); loadCallLog(true);
             }
         }, Core.CALL_RING_TIMEOUT_MS + 2000);
@@ -2241,6 +2522,7 @@ public class MainActivity extends Activity {
         stopRinging();
         Map<String, Object> call = incomingCall;
         incomingCall = null;
+        prefs.edit().remove("incoming_call_id").apply();
         screen = "main"; tab = "calls"; render();
         if (call != null) {
             String callId = Core.s(call, "_id");
@@ -2262,6 +2544,7 @@ public class MainActivity extends Activity {
         withPermissions(perms, () -> {
             stopRinging();
             incomingCall = null;
+            prefs.edit().remove("incoming_call_id").apply();
             beginCall(call, false, video);
         });
     }

@@ -73,8 +73,18 @@ public class CoreTest {
         Core.Config chosen2 = Core.chooseConfig(null, dummyDefault);
         check("default used when saved null", chosen2 != null && chosen2.isUsable());
         Core.Config chosen3 = Core.chooseConfig(dummySaved, dummyDefault);
-        check("saved config wins over default",
-                chosen3 != null && "saved-proj-2".equals(chosen3.projectId));
+        check("saved different-project config falls back to default",
+                chosen3 != null && "dummy-proj-1".equals(chosen3.projectId));
+        Core.Config chosen3b = Core.chooseConfig(dummySaved, dummyDefault, true);
+        check("explicitly saved config wins over default",
+                chosen3b != null && "saved-proj-2".equals(chosen3b.projectId));
+        String dummySavedSame = "{\"apiKey\":\"OTHER-KEY\",\"projectId\":\"dummy-proj-1\"}";
+        Core.Config chosen3c = Core.chooseConfig(dummySavedSame, dummyDefault);
+        check("saved same-project config wins",
+                chosen3c != null && "OTHER-KEY".equals(chosen3c.apiKey));
+        Core.Config chosen3d = Core.chooseConfig(dummySaved, "");
+        check("saved config used when no default",
+                chosen3d != null && "saved-proj-2".equals(chosen3d.projectId));
         Core.Config chosen4 = Core.chooseConfig("{garbage", dummyDefault);
         check("default used when saved invalid",
                 chosen4 != null && "dummy-proj-1".equals(chosen4.projectId));
@@ -98,7 +108,7 @@ public class CoreTest {
         check("email valid", Core.isValidEmail("a@b.co"));
         check("email invalid no at", !Core.isValidEmail("ab.co"));
         check("email invalid no dot", !Core.isValidEmail("a@b"));
-        check("email invalid space", !Core.isValidEmail("a b@c.co"));
+        check("email spaces forgiven", Core.isValidEmail("a b@c.co"));
         check("password ok", Core.isValidPassword("123456"));
         check("password short", !Core.isValidPassword("12345"));
         check("password null", !Core.isValidPassword(null));
@@ -108,6 +118,10 @@ public class CoreTest {
         eq("members email lower", members.get(1), "b@mail.com");
         eq("members uid kept", members.get(2), "uid123");
         eq("members empty", Core.parseMembers("  , ; ").size(), 0);
+        List<String> phoneMembers = Core.parseMembers("+93 70 123 4567, 0798765432\na@mail.com");
+        eq("members phone spaced kept", phoneMembers.size(), 3);
+        eq("members phone normalized", phoneMembers.get(0), "+93701234567");
+        eq("members phone local normalized", phoneMembers.get(1), "+93798765432");
         eq("members null", Core.parseMembers(null).size(), 0);
 
         eq("url encode", Core.urlEncode("a b@c"), "a%20b%40c");
@@ -361,6 +375,66 @@ public class CoreTest {
                 + Json.write(Core.encodeFields(callDoc)) + "}")));
         eq("offer roundtrip", Core.s(callBack, "offer"), offer);
 
+        // ---- v2.2: mobile-number identity (no SMS) ----
+        eq("phone afghan local", Core.normalizePhone("0701234567"), "+93701234567");
+        eq("phone afghan no zero", Core.normalizePhone("701234567"), "+93701234567");
+        eq("phone afghan intl", Core.normalizePhone("+93701234567"), "+93701234567");
+        eq("phone afghan 0093", Core.normalizePhone("0093701234567"), "+93701234567");
+        eq("phone afghan 93", Core.normalizePhone("93701234567"), "+93701234567");
+        eq("phone spaced dashed", Core.normalizePhone("+93 70-123-4567"), "+93701234567");
+        eq("phone pashto digits", Core.normalizePhone("۰۷۰۱۲۳۴۵۶۷"), "+93701234567");
+        eq("phone arabic digits", Core.normalizePhone("٠٧٠١٢٣٤٥٦٧"), "+93701234567");
+        eq("phone other country", Core.normalizePhone("+447911123456"), "+447911123456");
+        eq("phone too short", Core.normalizePhone("070123"), "");
+        eq("phone letters", Core.normalizePhone("070abc4567"), "");
+        eq("phone email rejected", Core.normalizePhone("a@mail.com"), "");
+        eq("phone empty", Core.normalizePhone(""), "");
+        eq("phone null", Core.normalizePhone(null), "");
+        check("phone valid", Core.isValidPhone("079 876 5432"));
+        check("phone like local", Core.isPhoneLike("0701234567"));
+        check("phone like intl", Core.isPhoneLike("+93 70 123 4567"));
+        check("uid not phone like", !Core.isPhoneLike("aB3dEf6hIjKlMnOpQrStUvWxYz12"));
+        check("email not phone like", !Core.isPhoneLike("a@mail.com"));
+        eq("phone auth email", Core.phoneAuthEmail("0701234567"),
+                "p93701234567@phone.haandchat.app");
+        eq("phone auth email invalid", Core.phoneAuthEmail("123"), "");
+        check("phone auth email valid email",
+                Core.isValidEmail(Core.phoneAuthEmail("0701234567")));
+        check("is phone auth email", Core.isPhoneAuthEmail("p93701234567@phone.haandchat.app"));
+        check("real email not phone auth", !Core.isPhoneAuthEmail("a@mail.com"));
+        eq("phone from auth email", Core.phoneFromAuthEmail("p93701234567@phone.haandchat.app"),
+                "+93701234567");
+        eq("phone from real email", Core.phoneFromAuthEmail("a@mail.com"), "");
+        eq("auth email phone mode", Core.authEmailFor("0701234567", true),
+                "p93701234567@phone.haandchat.app");
+        eq("auth email email mode", Core.authEmailFor(" A@Mail.COM ", false), "a@mail.com");
+        eq("auth email bad phone mode", Core.authEmailFor("a@mail.com", true), "");
+        eq("auth email bad email mode", Core.authEmailFor("0701234567", false), "");
+        eq("identifier email", Core.identifierKind("a@mail.com"), "email");
+        eq("identifier phone", Core.identifierKind("0701234567"), "phone");
+        eq("identifier uid", Core.identifierKind("aB3dEf6hIjKlMnOpQrStUvWxYz12"), "uid");
+        eq("auth err phone exists", Core.authErrorKey("err_email_exists", true), "err_phone_exists");
+        eq("auth err phone login", Core.authErrorKey("err_bad_login", true), "err_bad_login_phone");
+        eq("auth err email unchanged", Core.authErrorKey("err_email_exists", false), "err_email_exists");
+        eq("auth err other unchanged", Core.authErrorKey("err_offline", true), "err_offline");
+        // email forgiveness
+        eq("email fullwidth at", Core.normalizeEmail("Ahmad＠Mail.COM"), "ahmad@mail.com");
+        check("email plus valid", Core.isValidEmail("a.b+tag@mail.co.uk"));
+        check("email underscore domain invalid", !Core.isValidEmail("a@ma_il.com"));
+        eq("clean name cap", Core.cleanName(new String(new char[100]).replace('\0', 'x')).length(), 80);
+        eq("clean name trim", Core.cleanName("  احمد  "), "احمد");
+        // error codes + new classifications
+        eq("error code auth", Core.errorCode(
+                "{\"error\":{\"code\":400,\"message\":\"EMAIL_EXISTS\"}}"), "EMAIL_EXISTS");
+        eq("error code firestore", Core.errorCode(
+                "{\"error\":{\"status\":\"PERMISSION_DENIED\"}}"), "PERMISSION_DENIED");
+        eq("error code none", Core.errorCode("{}"), "");
+        eq("err missing email", Core.errorKey(400, "MISSING_EMAIL"), "err_bad_email");
+        eq("err missing password", Core.errorKey(400, "MISSING_PASSWORD"), "err_weak_password");
+        eq("err invalid id token", Core.errorKey(401, "INVALID_ID_TOKEN"), "err_session");
+        eq("err unauthenticated", Core.errorKey(401, "UNAUTHENTICATED"), "err_session");
+        eq("err quota", Core.errorKey(429, "RESOURCE_EXHAUSTED"), "err_too_many");
+
         // ---- localization completeness ----
         int keyCount = 0;
         for (String k : L.keys()) {
@@ -379,6 +453,8 @@ public class CoreTest {
         check("L ltr en", !L.isRtl(L.EN));
         // every error key Core can return exists in L
         String[] errKeys = {"err_rules", "err_email_exists", "err_bad_login",
+                "err_phone_exists", "err_bad_login_phone", "err_bad_phone",
+                "err_bad_login_signup_hint", "err_profile_save",
                 "err_weak_password", "err_bad_email", "err_auth_disabled",
                 "err_bad_config", "err_too_many", "err_user_disabled",
                 "err_session", "err_not_found", "err_server", "err_offline", "err_generic"};

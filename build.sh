@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build HAAND CHAT v2.1 APK with a manual pipeline (no Gradle/AndroidX),
+# Build HAAND CHAT v2.2 APK with a manual pipeline (no Gradle/AndroidX),
 # same proven approach as PASHTO WALLET / Noorani AI Agent.
 # Requires JDK 17 + Android SDK platforms/android-34 + build-tools/34.0.0
 # (falls back to the shared ~/workspace/android-hesab/toolchain).

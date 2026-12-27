@@ -19,7 +19,9 @@ import java.util.Map;
  * Passwords are used only for the auth request and never stored or logged.
  *
  * Firestore schema:
- *   users/{uid}                 {uid,email,emailLower,name,about,createdAt,updatedAt}
+ *   users/{uid}                 {uid,email,emailLower,phone,name,about,createdAt,updatedAt}
+ *                               phone accounts use a synthetic email identity
+ *                               (Core.phoneAuthEmail); no SMS is ever sent
  *   chats/{chatId}              {type,title,members[],memberTitles{uid:name},createdBy,
  *                                createdAt,updatedAt,lastMessage,lastSenderId,lastAt}
  *   chats/{chatId}/messages/{id}{senderId,senderName,text,type,createdAt,readBy[],
@@ -32,8 +34,12 @@ import java.util.Map;
  */
 public final class FirebaseApi {
     public static final class ApiException extends Exception {
-        public final String key; public final int status;
-        public ApiException(String key, int status) { super(key); this.key = key; this.status = status; }
+        public final String key; public final int status; public final String code;
+        public ApiException(String key, int status) { this(key, status, ""); }
+        public ApiException(String key, int status, String code) {
+            super(key); this.key = key; this.status = status;
+            this.code = code == null ? "" : code;
+        }
     }
 
     public interface TokenListener {
@@ -71,7 +77,7 @@ public final class FirebaseApi {
             c.setRequestMethod(method);
             c.setConnectTimeout(15000);
             c.setReadTimeout(20000);
-            c.setRequestProperty("User-Agent", "HAAND-CHAT-Android/2.0");
+            c.setRequestProperty("User-Agent", "HAAND-CHAT-Android/2.2");
             if (auth && !idToken.isEmpty())
                 c.setRequestProperty("Authorization", "Bearer " + idToken);
             String payload = formBody != null ? formBody : jsonBody;
@@ -97,8 +103,12 @@ public final class FirebaseApi {
                 r.body = b.toString();
             }
             return r;
+        } catch (java.net.UnknownHostException | java.net.ConnectException
+                | java.net.SocketTimeoutException e) {
+            throw new ApiException("err_offline", 0, "NETWORK");
         } catch (Exception e) {
-            throw new ApiException("err_offline", 0);
+            // SSL / malformed URL / other transport failure: not "no internet".
+            throw new ApiException("err_server", 0, "TRANSPORT");
         } finally {
             if (c != null) c.disconnect();
         }
@@ -106,7 +116,8 @@ public final class FirebaseApi {
 
     private Map<String, Object> parseOk(Resp r) throws ApiException {
         if (r.status < 200 || r.status >= 300)
-            throw new ApiException(Core.errorKey(r.status, r.body), r.status);
+            throw new ApiException(Core.errorKey(r.status, r.body), r.status,
+                    Core.errorCode(r.body));
         try {
             Object v = r.body.trim().isEmpty() ? new LinkedHashMap<>() : Json.parse(r.body);
             return Json.asMap(v);
@@ -205,7 +216,8 @@ public final class FirebaseApi {
     public void deleteDoc(String path) throws ApiException {
         Resp r = fs("DELETE", "/" + path, null);
         if (r.status < 200 || r.status >= 300)
-            throw new ApiException(Core.errorKey(r.status, r.body), r.status);
+            throw new ApiException(Core.errorKey(r.status, r.body), r.status,
+                    Core.errorCode(r.body));
     }
 
     /** List a collection, newest first by a single field (no composite index needed). */
@@ -232,7 +244,8 @@ public final class FirebaseApi {
         String path = (parentPath == null ? "" : "/" + parentPath) + ":runQuery";
         Resp r = fs("POST", path, Json.write(Json.obj("structuredQuery", query)));
         if (r.status < 200 || r.status >= 300)
-            throw new ApiException(Core.errorKey(r.status, r.body), r.status);
+            throw new ApiException(Core.errorKey(r.status, r.body), r.status,
+                    Core.errorCode(r.body));
         try {
             return Core.decodeRunQuery(Json.parse(r.body));
         } catch (Json.ParseException e) {
@@ -242,12 +255,24 @@ public final class FirebaseApi {
 
     // ---------------- high level ----------------
     public void upsertProfile(String name, String about) throws ApiException {
+        upsertProfile(name, about, null);
+    }
+
+    /**
+     * Create/refresh my profile. phoneOrNull: a normalized +93… number to
+     * store (findable by friends), "" to clear it, or null to leave any
+     * stored number untouched. Name is capped to the rules limit (80) so
+     * a long name can never make the profile write fail after sign-up.
+     */
+    public void upsertProfile(String name, String about, String phoneOrNull)
+            throws ApiException {
         long now = System.currentTimeMillis();
         Map<String, Object> p = new LinkedHashMap<>();
         p.put("uid", uid);
         p.put("email", email);
         p.put("emailLower", Core.normalizeEmail(email));
-        p.put("name", name == null ? "" : name.trim());
+        if (phoneOrNull != null) p.put("phone", Core.normalizePhone(phoneOrNull));
+        p.put("name", Core.cleanName(name));
         p.put("about", about == null ? "" : about.trim());
         p.put("updatedAt", now);
         p.put("online", Boolean.TRUE);
@@ -265,12 +290,18 @@ public final class FirebaseApi {
         return getDoc("users/" + uid);
     }
 
-    /** Find a user by email or UID; null if not found. */
+    /** Find a user by email, mobile number or UID; null if not found. */
     public Map<String, Object> findUser(String identifier) throws ApiException {
         String id = Core.normalizeDigits(identifier == null ? "" : identifier).trim();
-        if (id.contains("@")) {
+        String kind = Core.identifierKind(id);
+        if ("email".equals(kind)) {
             List<Map<String, Object>> rows = runQuery(null, "users", "emailLower",
                     "EQUAL", Core.normalizeEmail(id), 1);
+            return rows.isEmpty() ? null : rows.get(0);
+        }
+        if ("phone".equals(kind)) {
+            List<Map<String, Object>> rows = runQuery(null, "users", "phone",
+                    "EQUAL", Core.normalizePhone(id), 1);
             return rows.isEmpty() ? null : rows.get(0);
         }
         return getDoc("users/" + Core.urlEncode(id));
@@ -287,7 +318,11 @@ public final class FirebaseApi {
         Map<String, Object> mt = new LinkedHashMap<>();
         for (Map<String, Object> p : profiles) {
             String name = Core.s(p, "name");
-            mt.put(Core.s(p, "uid"), name.isEmpty() ? Core.s(p, "email") : name);
+            if (name.isEmpty()) {
+                String phone = Core.s(p, "phone");
+                name = !phone.isEmpty() ? phone : Core.s(p, "email");
+            }
+            mt.put(Core.s(p, "uid"), name);
         }
         return mt;
     }

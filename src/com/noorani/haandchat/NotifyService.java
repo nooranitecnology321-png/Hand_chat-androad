@@ -135,15 +135,20 @@ public class NotifyService extends Service {
 
     private FirebaseApi apiFromPrefs() {
         SharedPreferences p = prefs();
-        Core.Config cfg = Core.chooseConfig(p.getString("cfg_json", ""), DefaultConfig.JSON);
+        Core.Config cfg = Core.chooseConfig(p.getString("cfg_json", ""),
+                DefaultConfig.JSON, p.getBoolean("cfg_explicit", false));
         if (cfg == null) return null;
+        String sessionProject = p.getString("session_project", "");
+        if (!sessionProject.isEmpty() && !sessionProject.equals(cfg.projectId))
+            return null;
         FirebaseApi api = new FirebaseApi(cfg);
         api.setSession(p.getString("idToken", ""), p.getString("refreshToken", ""),
                 p.getString("uid", ""), p.getString("email", ""));
         api.setTokenListener((idToken, refreshToken, uid, email) ->
                 prefs().edit().putString("idToken", idToken)
                         .putString("refreshToken", refreshToken)
-                        .putString("uid", uid).putString("email", email).apply());
+                        .putString("uid", uid).putString("email", email)
+                        .putString("session_project", cfg.projectId).apply());
         return api.signedIn() ? api : null;
     }
 
@@ -170,6 +175,8 @@ public class NotifyService extends Service {
             String callId = Core.s(call, "_id");
             String key = "notified_call_" + callId;
             if (p.getBoolean(key, false)) continue;
+            // Activity is already ringing for this call: no duplicate.
+            if (callId.equals(p.getString("incoming_call_id", ""))) continue;
             p.edit().putBoolean(key, true).apply();
             boolean video = "video".equals(Core.s(call, "type"));
             notifyUser(3000 + Math.abs(callId.hashCode() % 1000), CH_CALLS,
@@ -192,6 +199,7 @@ public class NotifyService extends Service {
             long seen = p.getLong(key, 0);
             if (initialized && lastAt > seen
                     && !myUid.equals(Core.s(chat, "lastSenderId"))
+                    && !chatId.equals(p.getString("foreground_chat_id", ""))
                     && !Core.s(chat, "lastMessage").isEmpty()) {
                 String title = Core.chatTitle(chat, myUid, t("group"));
                 notifyUser(2000 + Math.abs(chatId.hashCode() % 1000), CH_MESSAGES,
