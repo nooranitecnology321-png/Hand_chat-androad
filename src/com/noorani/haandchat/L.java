@@ -43,11 +43,12 @@ public final class L {
                 "📞 لطفاً به من تماس بگیرید.", "📞 Please call me.");
         put("call_request_sent", "د زنګ غوښتنه ولېږل شوه ✅", "درخواست تماس ارسال شد ✅", "Call request sent ✅");
         // setup / config
-        put("setup_title", "Firebase ونښلوئ", "اتصال Firebase", "Connect Firebase");
+        put("setup_title", "Firebase نښلول (پرمختللی)", "اتصال Firebase (پیشرفته)", "Firebase connection (advanced)");
         put("setup_body",
-                "دا اپ ستاسو په خپله Firebase پروژه کې کار کوي.\n\n۱) په کمپیوټر/موبایل کې Firebase Console پرانیزئ.\n۲) خپله پروژه (Haand Chat) وټاکئ.\n۳) Project settings → Your apps → Web app → firebaseConfig کاپي کړئ.\n۴) همدلته یې پېسټ کړئ او «خوندي کول» کېکاږئ.\n\nConfig یوازې په همدې موبایل کې خوندي کېږي، چا ته نه لېږل کېږي.",
-                "این اپ با پروژه Firebase خود شما کار می‌کند.\n\n۱) Firebase Console را باز کنید.\n۲) پروژه خود (Haand Chat) را انتخاب کنید.\n۳) از Project settings → Your apps → Web app، ‏firebaseConfig را کاپی کنید.\n۴) همین‌جا پیست کنید و «ذخیره» را بزنید.\n\nConfig فقط در همین موبایل ذخیره می‌شود و به کسی ارسال نمی‌شود.",
-                "This app works with your own Firebase project.\n\n1) Open Firebase Console.\n2) Choose your project (Haand Chat).\n3) Project settings → Your apps → Web app → copy firebaseConfig.\n4) Paste it here and tap Save.\n\nThe config is stored only on this phone and is never sent to anyone.");
+                "دا اپ لا له مخکې له Firebase سره وصل دی؛ هېڅ شی پېسټ کولو ته اړتیا نشته. یوازې اکاونټ جوړ کړئ.\n\nدا پاڼه یوازې هغه وخت وکاروئ چې غواړئ بلې Firebase پروژې ته لاړ شئ: نوی firebaseConfig پېسټ کړئ او «خوندي کول» کېکاږئ، یا «اصلي نښلول بېرته راوړئ» کېکاږئ.",
+                "این اپ از قبل به Firebase وصل است؛ نیازی به پیست کردن چیزی نیست. فقط حساب بسازید.\n\nاین صفحه را فقط وقتی استفاده کنید که می‌خواهید به پروژه Firebase دیگری بروید: firebaseConfig جدید را پیست و «ذخیره» را بزنید، یا «بازگرداندن اتصال اصلی» را بزنید.",
+                "This app is already connected to Firebase; there is nothing to paste. Just create your account.\n\nUse this page only if you want to move to a different Firebase project: paste a new firebaseConfig and tap Save, or tap Restore default connection.");
+        put("restore_default", "اصلي نښلول بېرته راوړئ", "بازگرداندن اتصال اصلی", "Restore default connection");
         put("config_hint", "firebaseConfig دلته پېسټ کړئ…", "firebaseConfig را اینجا پیست کنید…", "Paste firebaseConfig here…");
         put("save", "خوندي کول", "ذخیره", "Save");
         put("saved", "خوندي شو ✅", "ذخیره شد ✅", "Saved ✅");
@@ -60,9 +61,9 @@ public final class L {
         put("copy_rules", "Firestore Rules کاپي کړئ", "کاپی Firestore Rules", "Copy Firestore Rules");
         put("copied", "کاپي شو ✅", "کاپی شد ✅", "Copied ✅");
         put("guide_body",
-                "ګام په ګام تنظیم:\n\n۱) Firebase Console کې Authentication → Sign-in method → Email/Password فعال کړئ.\n۲) Firestore Database جوړ کړئ (production mode).\n۳) Firestore → Rules ته لاړ شئ، لاندې Rules پېسټ کړئ او Publish کېکاږئ.\n۴) په اپ کې firebaseConfig پېسټ کړئ.\n۵) اکاونټ جوړ کړئ، بیا ملګری هم اکاونټ جوړ کړي؛ د هغه په ایمیل/UID چټ پیل کړئ.\n\nیادونه: په 2.0 نسخه کې چټ، ګروپ، عکس، غږیز پیغام او رښتینی غږیز/ویډیويي زنګ شته. د نویو Rules خپرول اړین دي.",
-                "تنظیم گام‌به‌گام:\n\n۱) در Firebase Console از Authentication → Sign-in method، ‏Email/Password را فعال کنید.\n۲) Firestore Database بسازید (production mode).\n۳) به Firestore → Rules بروید، Rules زیر را پیست و Publish کنید.\n۴) در اپ firebaseConfig را پیست کنید.\n۵) حساب بسازید؛ دوست‌تان هم حساب بسازد و با ایمیل/UID او چت را شروع کنید.\n\nتوجه: در نسخه 2.0 چت، گروه، عکس، پیام صوتی و تماس صوتی/تصویری واقعی هست. نشر Rules جدید لازم است.",
-                "Step-by-step setup:\n\n1) In Firebase Console: Authentication → Sign-in method → enable Email/Password.\n2) Create Firestore Database (production mode).\n3) Go to Firestore → Rules, paste the rules below, tap Publish.\n4) Paste firebaseConfig in the app.\n5) Create your account; your friend creates one too, then start a chat with their email/UID.\n\nNote: version 2.0 has chat, groups, photos, voice messages and real voice/video calls. Publishing the new Rules is required.");
+                "دا اپ لا له مخکې له Firebase سره وصل دی. یوازې دا وکړئ:\n\n۱) اکاونټ جوړ کړئ: نوم، ایمیل او پاسورډ (لږ تر لږه ۶ توري).\n۲) ملګری دې هم همدا اپ نصب کړي او خپل اکاونټ جوړ کړي.\n۳) «نوی چټ» کې د ملګري ایمیل/UID ولیکئ؛ چټ، ګروپ، عکس، غږیز پیغام او زنګ وازموېئ.\n\nیادونه: د پروژې خاوند لپاره لاندې Rules دي؛ لا خپاره شوي دي، بیا یې خپرولو ته اړتیا نشته.",
+                "این اپ از قبل به Firebase وصل است. فقط این کارها را بکنید:\n\n۱) حساب بسازید: نام، ایمیل و رمز عبور (حداقل ۶ حرف).\n۲) دوست‌تان هم همین اپ را نصب کند و حساب خودش را بسازد.\n۳) در «چت جدید» ایمیل/UID دوست را بنویسید؛ چت، گروه، عکس، پیام صوتی و تماس را آزمایش کنید.\n\nتوجه: Rules زیر برای صاحب پروژه است؛ قبلاً نشر شده و نیازی به نشر دوباره نیست.",
+                "This app is already connected to Firebase. Just do this:\n\n1) Create your account: name, email and password (at least 6 characters).\n2) Your friend installs the same app and creates their own account.\n3) In New chat, enter their email/UID; test chat, groups, photos, voice messages and calls.\n\nNote: the Rules below are for the project owner; they are already published and do not need publishing again.");
         // auth
         put("login", "ننوتل", "ورود", "Log in");
         put("signup", "اکاونټ جوړول", "ساخت حساب", "Create account");
@@ -128,7 +129,7 @@ public final class L {
         put("theme", "بڼه", "ظاهر", "Theme");
         put("theme_light", "☀️ روښانه", "☀️ روشن", "☀️ Light");
         put("theme_dark", "🌙 تیاره", "🌙 تاریک", "🌙 Dark");
-        put("version", "نسخه 2.0", "نسخه 2.0", "Version 2.0");
+        put("version", "نسخه 2.1", "نسخه 2.1", "Version 2.1");
         put("not_signed_in", "لا ننوتي نه یاست.", "هنوز وارد نشده‌اید.", "You are not signed in yet.");
         put("emoji", "😊", "😊", "😊");
         // errors

@@ -65,6 +65,18 @@ public final class Core {
         return c.isUsable() ? c : null;
     }
 
+    /**
+     * Pick the active config: a usable saved config (user's own choice from
+     * an earlier version / advanced settings) always wins; otherwise fall
+     * back to the embedded default connection; otherwise null (setup screen).
+     * Either argument may be null/empty/invalid.
+     */
+    public static Config chooseConfig(String savedJson, String defaultJson) {
+        Config saved = parseConfig(savedJson);
+        if (saved != null) return saved;
+        return parseConfig(defaultJson);
+    }
+
     public static boolean isValidProjectId(String id) {
         return id != null && id.matches("[a-z][a-z0-9-]{4,29}[a-z0-9]");
     }

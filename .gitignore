@@ -6,3 +6,4 @@ toolchain/
 .pass
 local.properties
 google-services.json
+private-default-config.json

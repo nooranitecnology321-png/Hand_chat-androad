@@ -10,5 +10,6 @@ OUT="$(mktemp -d)"
 SRC="$ROOT/src/com/noorani/haandchat"
 "$JAVA_HOME/bin/javac" -encoding UTF-8 -d "$OUT" \
   "$SRC/Json.java" "$SRC/Core.java" "$SRC/L.java" "$SRC/FirebaseApi.java" \
+  "$SRC/DefaultConfig.java" \
   "$ROOT/tests/CoreTest.java"
 "$JAVA_HOME/bin/java" -cp "$OUT" com.noorani.haandchat.CoreTest

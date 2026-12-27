@@ -135,12 +135,8 @@ public class NotifyService extends Service {
 
     private FirebaseApi apiFromPrefs() {
         SharedPreferences p = prefs();
-        String json = p.getString("cfg_json", "");
-        if (json == null || json.isEmpty()) return null;
-        Core.Config cfg;
-        try { cfg = Core.Config.fromMap(Json.asMap(Json.parse(json))); }
-        catch (Exception e) { return null; }
-        if (!cfg.isUsable()) return null;
+        Core.Config cfg = Core.chooseConfig(p.getString("cfg_json", ""), DefaultConfig.JSON);
+        if (cfg == null) return null;
         FirebaseApi api = new FirebaseApi(cfg);
         api.setSession(p.getString("idToken", ""), p.getString("refreshToken", ""),
                 p.getString("uid", ""), p.getString("email", ""));

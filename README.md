@@ -1,7 +1,7 @@
-# HAAND CHAT — Android v2.0
+# HAAND CHAT — Android v2.1
 
 Original WhatsApp-style chat app (not a WhatsApp clone; no WhatsApp assets).
-Package `com.noorani.haandchat`, versionCode 2 / versionName 2.0, Android 7+
+Package `com.noorani.haandchat`, versionCode 3 / versionName 2.1, Android 7+
 (minSdk 24), Pashto (default RTL) / Dari (RTL) / English (LTR), light/dark
 themes, both persisted. Same package + signing key as v1.0, so v2 installs
 over v1 keeping config, session and data.
@@ -12,8 +12,14 @@ over v1 keeping config, session and data.
   empty states, chat bubbles, emoji insert. **No fake users/messages/statuses/
   calls** — every list comes from Firestore.
 - Real online path through the **user's own Firebase project** (free Spark
-  plan, no Blaze), no `google-services.json` needed: the user pastes
-  `firebaseConfig` in the app on their phone (app-private storage only).
+  plan, no Blaze), no `google-services.json` needed. v2.1 opens
+  **pre-connected**: build.sh embeds the client config from a local,
+  gitignored `private-default-config.json` into the APK (generated under
+  `build/`), so nobody pastes anything — install and create an account.
+  Committed source contains only an empty `DefaultConfig` placeholder; a
+  public clone shows the paste/setup screen instead. A saved config from an
+  earlier version still wins, and Profile → Change Firebase config can paste
+  a different config or restore the default.
 - Email/password sign-up & login (Firebase Auth REST), profile + presence
   (online/last-seen), private chat by email/UID, group chats, text messages
   (Firestore REST + polling), **photo messages** (compressed ≤500KB, base64 in

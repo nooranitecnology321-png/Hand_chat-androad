@@ -63,6 +63,25 @@ public class CoreTest {
         eq("config roundtrip project", back.projectId, c.projectId);
         eq("config roundtrip appId", back.appId, c.appId);
 
+        // ---- embedded default connection fallback (dummy values only) ----
+        String dummyDefault = "{\"apiKey\":\"DUMMY-DEFAULT-KEY\",\"projectId\":\"dummy-proj-1\","
+                + "\"authDomain\":\"dummy-proj-1.firebaseapp.com\",\"appId\":\"1:1:web:dummy\"}";
+        String dummySaved = "{\"apiKey\":\"DUMMY-SAVED-KEY\",\"projectId\":\"saved-proj-2\"}";
+        Core.Config chosen1 = Core.chooseConfig("", dummyDefault);
+        check("default used when nothing saved",
+                chosen1 != null && "dummy-proj-1".equals(chosen1.projectId));
+        Core.Config chosen2 = Core.chooseConfig(null, dummyDefault);
+        check("default used when saved null", chosen2 != null && chosen2.isUsable());
+        Core.Config chosen3 = Core.chooseConfig(dummySaved, dummyDefault);
+        check("saved config wins over default",
+                chosen3 != null && "saved-proj-2".equals(chosen3.projectId));
+        Core.Config chosen4 = Core.chooseConfig("{garbage", dummyDefault);
+        check("default used when saved invalid",
+                chosen4 != null && "dummy-proj-1".equals(chosen4.projectId));
+        eq("no saved no default", Core.chooseConfig("", ""), null);
+        eq("invalid default rejected", Core.chooseConfig("", "{\"projectId\":\"x\"}"), null);
+        check("committed DefaultConfig placeholder empty", DefaultConfig.JSON.isEmpty());
+
         // ---- deterministic private chat id ----
         eq("dm id order1", Core.privateChatId("uidB", "uidA"), "dm_uidA_uidB");
         eq("dm id order2", Core.privateChatId("uidA", "uidB"), "dm_uidA_uidB");

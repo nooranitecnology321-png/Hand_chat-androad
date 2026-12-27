@@ -249,11 +249,9 @@ public class MainActivity extends Activity {
 
     // ---------------- prefs / config / session ----------------
     private void loadConfig() {
-        String json = prefs.getString("cfg_json", "");
-        if (json == null || json.isEmpty()) { cfg = null; return; }
-        try { cfg = Core.Config.fromMap(Json.asMap(Json.parse(json))); }
-        catch (Exception e) { cfg = null; }
-        if (cfg != null && !cfg.isUsable()) cfg = null;
+        // Saved config (earlier version / advanced settings) wins; otherwise
+        // the embedded default connection makes the app open pre-connected.
+        cfg = Core.chooseConfig(prefs.getString("cfg_json", ""), DefaultConfig.JSON);
     }
 
     private void ensureApi() {
@@ -643,16 +641,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    private String configToText(Core.Config c) {
-        if (c == null) return "";
-        return "const firebaseConfig = {\n"
-                + "  apiKey: \"" + c.apiKey + "\",\n"
-                + "  authDomain: \"" + c.authDomain + "\",\n"
-                + "  projectId: \"" + c.projectId + "\",\n"
-                + "  storageBucket: \"" + c.storageBucket + "\",\n"
-                + "  messagingSenderId: \"" + c.messagingSenderId + "\",\n"
-                + "  appId: \"" + c.appId + "\"\n};";
-    }
 
     // ---------------- setup / auth / guide ----------------
     private View setupView() {
@@ -670,7 +658,7 @@ public class MainActivity extends Activity {
         EditText cfgInput = input(t("config_hint"), true, false, false);
         cfgInput.setMinLines(7);
         cfgInput.setTextSize(13);
-        if (cfg != null) cfgInput.setText(configToText(cfg));
+        // Never display the embedded/saved config values; paste only to change.
         c.addView(cfgInput, lpM(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 12));
         Button save = primaryBtn(t("save"));
@@ -690,6 +678,24 @@ public class MainActivity extends Activity {
             }
         });
         c.addView(save, lpM(ViewGroup.LayoutParams.MATCH_PARENT, dp(52), 0, 0, 0, 10));
+        if (Core.parseConfig(DefaultConfig.JSON) != null) {
+            Button restore = ghostBtn(t("restore_default"));
+            restore.setOnClickListener(v -> {
+                Core.Config def = Core.parseConfig(DefaultConfig.JSON);
+                boolean projectChanged = cfg != null && !cfg.projectId.equals(def.projectId);
+                prefs.edit().remove("cfg_json").apply();
+                cfg = def;
+                if (projectChanged) clearSession(); else ensureApi();
+                toast(t("saved"));
+                screen = (api != null && api.signedIn()) ? "main" : "auth";
+                render();
+                if ("main".equals(screen)) {
+                    loadChats(false); loadMyProfile();
+                    NotifyService.start(this); setPresenceAsync(true);
+                }
+            });
+            c.addView(restore, lpM(ViewGroup.LayoutParams.MATCH_PARENT, dp(52), 0, 0, 0, 10));
+        }
         Button guide = ghostBtn(t("guide"));
         guide.setOnClickListener(v -> { guideReturn = "setup"; screen = "guide"; render(); });
         c.addView(guide, lpM(ViewGroup.LayoutParams.MATCH_PARENT, dp(52), 0, 0, 0, 10));
