@@ -206,6 +206,142 @@ public class CoreTest {
         eq("json write roundtrip",
                 Json.str(Json.asMap(Json.parse(Json.write(j))), "a"), "پښتو \"چټ\"");
 
+
+        // ---- v2: media validation ----
+        check("media image ok", Core.validateMessage("image", "", "aGVsbG8=", 0).isEmpty());
+        check("media voice ok", Core.validateMessage("voice", "", "aGVsbG8=", 30).isEmpty());
+        check("media file ok", Core.validateMessage("file", "doc.pdf", "aGVsbG8=", 0).isEmpty());
+        eq("media too big", Core.validateMessage("image", "",
+                new String(new char[Core.MAX_MEDIA_B64 + 1]).replace('\0', 'A'), 0), "err_too_big");
+        eq("media empty data", Core.validateMessage("image", "", "", 0), "err_generic");
+        eq("voice too long", Core.validateMessage("voice", "", "aGVsbG8=", 120), "err_too_big");
+        eq("voice zero dur", Core.validateMessage("voice", "", "aGVsbG8=", 0), "err_too_big");
+        eq("text empty", Core.validateMessage("text", "  ", null, 0), "err_message_empty");
+        check("text ok", Core.validateMessage("text", "سلام", null, 0).isEmpty());
+        eq("bad type", Core.validateMessage("sticker", "x", "AA==", 0), "err_generic");
+        eq("b64 raw bytes", Core.base64RawBytes("aGVsbG8="), 5L);
+        eq("b64 raw empty", Core.base64RawBytes(""), 0L);
+        eq("preview photo", Core.previewKey("image"), "preview_photo");
+        eq("preview voice", Core.previewKey("voice"), "preview_voice");
+        eq("preview text none", Core.previewKey("text"), "");
+
+        // ---- v2: presence / typing / read ----
+        long now = 1000000L;
+        Map<String, Object> prof = new LinkedHashMap<>();
+        prof.put("online", Boolean.TRUE); prof.put("lastSeen", now - 10000);
+        check("online fresh", Core.isOnline(prof, now));
+        prof.put("lastSeen", now - 120000);
+        check("online stale", !Core.isOnline(prof, now));
+        prof.put("online", Boolean.FALSE); prof.put("lastSeen", now);
+        check("offline flag", !Core.isOnline(prof, now));
+        check("online null profile", !Core.isOnline(null, now));
+
+        Map<String, Object> chatDoc = new LinkedHashMap<>();
+        Map<String, Object> typing = new LinkedHashMap<>();
+        typing.put("uidB", now - 1000);
+        chatDoc.put("typing", typing);
+        Map<String, Object> readAt = new LinkedHashMap<>();
+        readAt.put("uidA", 500L);
+        chatDoc.put("readAt", readAt);
+        check("typing fresh", Core.isTyping(chatDoc, "uidB", now));
+        check("typing not me", !Core.isTyping(chatDoc, "uidA", now));
+        check("typing stale", !Core.isTyping(chatDoc, "uidB", now + 10000));
+        eq("nested readAt", Core.nestedLong(chatDoc, "readAt", "uidA"), 500L);
+        eq("nested missing", Core.nestedLong(chatDoc, "readAt", "uidZ"), 0L);
+
+        List<Map<String, Object>> unreadMsgs = Arrays.asList(
+                msgFrom("uidB", 100), msgFrom("uidB", 600), msgFrom("uidA", 700),
+                msgFrom("uidB", 800));
+        eq("unread count", Core.unreadCount(unreadMsgs, "uidA", 500), 2);
+        eq("unread none", Core.unreadCount(unreadMsgs, "uidA", 900), 0);
+
+        Map<String, Object> myMsg = msgFrom("uidA", 100);
+        myMsg.put("readBy", Arrays.asList("uidA"));
+        eq("tick sent", Core.tickState(myMsg, "uidA"), 1);
+        myMsg.put("readBy", Arrays.asList("uidA", "uidB"));
+        eq("tick read", Core.tickState(myMsg, "uidA"), 2);
+        Map<String, Object> inMsg = msgFrom("uidB", 100);
+        inMsg.put("readBy", Arrays.asList("uidB"));
+        check("needs read mark", Core.needsReadMark(inMsg, "uidA"));
+        eq("readByWith adds", Core.readByWith(inMsg, "uidA"),
+                Arrays.asList("uidB", "uidA"));
+        inMsg.put("readBy", Arrays.asList("uidB", "uidA"));
+        check("no double mark", !Core.needsReadMark(inMsg, "uidA"));
+        eq("readByWith dedupe", Core.readByWith(inMsg, "uidA").size(), 2);
+
+        // readBy-only update mirror (rules logic)
+        Map<String, Object> before = msgFrom("uidB", 100);
+        before.put("text", "hi"); before.put("type", "text");
+        before.put("readBy", Arrays.asList("uidB"));
+        Map<String, Object> after = new LinkedHashMap<>(before);
+        after.put("readBy", Arrays.asList("uidB", "uidA"));
+        check("readBy-only ok", Core.messageUpdateOnlyReadBy(before, after, "uidA"));
+        Map<String, Object> tampered = new LinkedHashMap<>(after);
+        tampered.put("text", "changed");
+        check("text tamper blocked", !Core.messageUpdateOnlyReadBy(before, tampered, "uidA"));
+        Map<String, Object> shrunk = new LinkedHashMap<>(before);
+        shrunk.put("readBy", Arrays.asList("uidA"));
+        check("readBy shrink blocked", !Core.messageUpdateOnlyReadBy(before, shrunk, "uidA"));
+
+        // ---- v2: calls ----
+        check("call type voice", Core.isCallType("voice"));
+        check("call type video", Core.isCallType("video"));
+        check("call type bad", !Core.isCallType("group"));
+        check("ringing->accepted", Core.callTransitionOk("ringing", "accepted"));
+        check("ringing->rejected", Core.callTransitionOk("ringing", "rejected"));
+        check("ringing->missed", Core.callTransitionOk("ringing", "missed"));
+        check("accepted->ended", Core.callTransitionOk("accepted", "ended"));
+        check("ended terminal", !Core.callTransitionOk("ended", "accepted"));
+        check("rejected terminal", !Core.callTransitionOk("rejected", "ended"));
+        check("accepted not missed", !Core.callTransitionOk("accepted", "missed"));
+
+        Map<String, Object> call = new LinkedHashMap<>();
+        call.put("_id", "call1"); call.put("callerId", "uidA"); call.put("calleeId", "uidB");
+        call.put("callerName", "احمد"); call.put("calleeName", "ملګری");
+        call.put("type", "video"); call.put("status", "ringing"); call.put("createdAt", now);
+        check("call not timed out", !Core.callTimedOut(call, now + 10000));
+        check("call timed out", Core.callTimedOut(call, now + 60000));
+        eq("direction outgoing", Core.callDirectionKey(call, "uidA"), "call_outgoing");
+        eq("direction incoming", Core.callDirectionKey(call, "uidB"), "call_incoming");
+        call.put("status", "missed");
+        eq("direction missed", Core.callDirectionKey(call, "uidB"), "call_missed");
+        eq("direction missed caller", Core.callDirectionKey(call, "uidA"), "call_outgoing");
+        eq("other party", Core.otherCallParty(call, "uidA"), "uidB");
+        eq("other name", Core.otherCallName(call, "uidB"), "احمد");
+        eq("duration fmt", Core.formatDuration(65), "1:05");
+        eq("duration zero", Core.formatDuration(0), "0:00");
+        eq("duration hour", Core.formatDuration(3725), "62:05");
+
+        Map<String, Object> call2 = new LinkedHashMap<>(call);
+        call2.put("_id", "call2"); call2.put("createdAt", now + 5000);
+        List<Map<String, Object>> merged = Core.mergeCalls(
+                Arrays.asList(call, call2), Arrays.asList(call));
+        eq("merge dedupe", merged.size(), 2);
+        eq("merge newest first", Core.s(merged.get(0), "_id"), "call2");
+
+        // ---- v2: signaling payload validation ----
+        String offer = "{\"type\":\"offer\",\"sdp\":\"v=0\\r\\no=- 123 2 IN IP4 127.0.0.1\\r\\ns=-\\r\\n\"}";
+        String answer = "{\"type\":\"answer\",\"sdp\":\"v=0\\r\\no=- 456 2 IN IP4 127.0.0.1\\r\\ns=-\\r\\n\"}";
+        check("sdp offer ok", Core.isValidSdp(offer, "offer"));
+        check("sdp answer ok", Core.isValidSdp(answer, "answer"));
+        check("sdp wrong type", !Core.isValidSdp(offer, "answer"));
+        check("sdp garbage", !Core.isValidSdp("hello", "offer"));
+        check("sdp empty", !Core.isValidSdp("", "offer"));
+        check("sdp short", !Core.isValidSdp("{\"type\":\"offer\",\"sdp\":\"x\"}", "offer"));
+        String ice = "{\"candidate\":\"candidate:1 1 udp 2122260223 192.168.1.2 54321 typ host\","
+                + "\"sdpMid\":\"0\",\"sdpMLineIndex\":0}";
+        check("ice ok", Core.isValidIce(ice));
+        check("ice garbage", !Core.isValidIce("{}"));
+        check("ice empty", !Core.isValidIce(""));
+
+        // signaling payload survives Firestore codec roundtrip
+        Map<String, Object> callDoc = new LinkedHashMap<>();
+        callDoc.put("offer", offer); callDoc.put("status", "ringing");
+        Map<String, Object> callBack = Core.decodeDocument(Json.asMap(Json.parse(
+                "{\"name\":\"x/documents/calls/call1\",\"fields\":"
+                + Json.write(Core.encodeFields(callDoc)) + "}")));
+        eq("offer roundtrip", Core.s(callBack, "offer"), offer);
+
         // ---- localization completeness ----
         int keyCount = 0;
         for (String k : L.keys()) {
@@ -231,6 +367,13 @@ public class CoreTest {
 
         System.out.println("CoreTest: " + passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
+    }
+
+    private static Map<String, Object> msgFrom(String senderId, long createdAt) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("senderId", senderId);
+        m.put("createdAt", createdAt);
+        return m;
     }
 
     private static Map<String, Object> msg(long createdAt) {

@@ -287,6 +287,202 @@ public final class Core {
         return title.isEmpty() ? fallback : title;
     }
 
+
+    // ---------------- v2: media messages ----------------
+    /** Firestore document limit is 1 MiB; keep base64 payload safely below it. */
+    public static final int MAX_MEDIA_B64 = 700000;
+    public static final int MAX_MEDIA_RAW = 500000;
+    public static final int MAX_VOICE_SEC = 60;
+
+    public static boolean isMediaType(String type) {
+        return "image".equals(type) || "voice".equals(type) || "file".equals(type);
+    }
+    public static boolean isValidMessageType(String type) {
+        return "text".equals(type) || "call_request".equals(type) || isMediaType(type);
+    }
+    /** Validate a message before sending; returns "" if ok, else an L error key. */
+    public static String validateMessage(String type, String text, String dataB64, long durationSec) {
+        if (!isValidMessageType(type)) return "err_generic";
+        if ("text".equals(type) || "call_request".equals(type)) {
+            if (text == null || text.trim().isEmpty()) return "err_message_empty";
+            if (text.length() > 4000) return "err_too_big";
+            return "";
+        }
+        if (dataB64 == null || dataB64.isEmpty()) return "err_generic";
+        if (dataB64.length() > MAX_MEDIA_B64) return "err_too_big";
+        if (text != null && text.length() > 500) return "err_too_big";
+        if ("voice".equals(type) && (durationSec <= 0 || durationSec > MAX_VOICE_SEC + 5))
+            return "err_too_big";
+        return "";
+    }
+    /** Approximate raw byte count of a base64 string. */
+    public static long base64RawBytes(String b64) {
+        if (b64 == null || b64.isEmpty()) return 0;
+        long n = b64.length() * 3L / 4L;
+        if (b64.endsWith("==")) n -= 2; else if (b64.endsWith("=")) n -= 1;
+        return Math.max(0, n);
+    }
+    /** Chat-list preview key for a message type ("" means show the text itself). */
+    public static String previewKey(String type) {
+        if ("image".equals(type)) return "preview_photo";
+        if ("voice".equals(type)) return "preview_voice";
+        if ("file".equals(type)) return "preview_file";
+        if ("call_request".equals(type)) return "preview_call_request";
+        return "";
+    }
+
+    // ---------------- v2: presence / typing / read ----------------
+    public static final long ONLINE_WINDOW_MS = 60000L;
+    public static final long TYPING_WINDOW_MS = 5000L;
+
+    public static boolean isOnline(Map<String, Object> profile, long now) {
+        if (profile == null) return false;
+        Object on = profile.get("online");
+        boolean flag = Boolean.TRUE.equals(on);
+        long seen = l(profile, "lastSeen");
+        return flag && seen > 0 && now - seen < ONLINE_WINDOW_MS;
+    }
+    /** Value of a nested map field such as chat.typing[uid] / chat.readAt[uid]. */
+    public static long nestedLong(Map<String, Object> doc, String parent, String key) {
+        if (doc == null) return 0;
+        Object v = doc.get(parent);
+        if (v instanceof Map) {
+            Object inner = ((Map<?, ?>) v).get(key);
+            if (inner instanceof Number) return ((Number) inner).longValue();
+            try { return Long.parseLong(String.valueOf(inner)); } catch (Exception e) { return 0; }
+        }
+        return 0;
+    }
+    public static boolean isTyping(Map<String, Object> chat, String uid, long now) {
+        long at = nestedLong(chat, "typing", uid);
+        return at > 0 && now - at < TYPING_WINDOW_MS;
+    }
+    /** Unread = incoming messages newer than my readAt for the chat. */
+    public static int unreadCount(List<Map<String, Object>> messages, String myUid, long readAt) {
+        int n = 0;
+        if (messages == null) return 0;
+        for (Map<String, Object> m : messages) {
+            if (!myUid.equals(s(m, "senderId")) && l(m, "createdAt") > readAt) n++;
+        }
+        return n;
+    }
+    /** Tick state for my message: 1 = sent, 2 = read by at least one other member. */
+    public static int tickState(Map<String, Object> msg, String myUid) {
+        for (String uid : strList(msg, "readBy")) {
+            if (!uid.equals(myUid)) return 2;
+        }
+        return 1;
+    }
+    public static boolean needsReadMark(Map<String, Object> msg, String myUid) {
+        return msg != null && !myUid.equals(s(msg, "senderId"))
+                && !strList(msg, "readBy").contains(myUid);
+    }
+    /** readBy list with my uid added (dedupe, keep order) — the only message update v2 makes. */
+    public static List<String> readByWith(Map<String, Object> msg, String myUid) {
+        List<String> out = strList(msg, "readBy");
+        if (!out.contains(myUid)) out.add(myUid);
+        return out;
+    }
+
+    // ---------------- v2: calls ----------------
+    public static final String CALL_RINGING = "ringing";
+    public static final String CALL_ACCEPTED = "accepted";
+    public static final String CALL_REJECTED = "rejected";
+    public static final String CALL_ENDED = "ended";
+    public static final String CALL_MISSED = "missed";
+    public static final long CALL_RING_TIMEOUT_MS = 45000L;
+
+    public static boolean isCallType(String type) {
+        return "voice".equals(type) || "video".equals(type);
+    }
+    public static boolean isCallActive(String status) {
+        return CALL_RINGING.equals(status) || CALL_ACCEPTED.equals(status);
+    }
+    /** Legal call status transitions; terminal states never move again. */
+    public static boolean callTransitionOk(String from, String to) {
+        if (from == null || to == null) return false;
+        if (CALL_RINGING.equals(from))
+            return CALL_ACCEPTED.equals(to) || CALL_REJECTED.equals(to)
+                    || CALL_ENDED.equals(to) || CALL_MISSED.equals(to);
+        if (CALL_ACCEPTED.equals(from)) return CALL_ENDED.equals(to);
+        return false;
+    }
+    public static boolean callTimedOut(Map<String, Object> call, long now) {
+        return call != null && CALL_RINGING.equals(s(call, "status"))
+                && l(call, "createdAt") > 0
+                && now - l(call, "createdAt") > CALL_RING_TIMEOUT_MS;
+    }
+    /** Call-log direction key relative to me: outgoing / incoming / missed. */
+    public static String callDirectionKey(Map<String, Object> call, String myUid) {
+        boolean iCalled = myUid.equals(s(call, "callerId"));
+        if (!iCalled && (CALL_MISSED.equals(s(call, "status"))
+                || CALL_REJECTED.equals(s(call, "status")))) return "call_missed";
+        return iCalled ? "call_outgoing" : "call_incoming";
+    }
+    public static String otherCallParty(Map<String, Object> call, String myUid) {
+        return myUid.equals(s(call, "callerId")) ? s(call, "calleeId") : s(call, "callerId");
+    }
+    public static String otherCallName(Map<String, Object> call, String myUid) {
+        String n = myUid.equals(s(call, "callerId"))
+                ? s(call, "calleeName") : s(call, "callerName");
+        return n.isEmpty() ? otherCallParty(call, myUid) : n;
+    }
+    /** Merge outgoing+incoming call lists, dedupe by _id, newest first. */
+    public static List<Map<String, Object>> mergeCalls(List<Map<String, Object>> a,
+                                                       List<Map<String, Object>> b) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        List<String> seen = new ArrayList<>();
+        for (List<Map<String, Object>> list : Arrays.asList(a, b)) {
+            if (list == null) continue;
+            for (Map<String, Object> c : list) {
+                String id = s(c, "_id");
+                if (!id.isEmpty() && seen.contains(id)) continue;
+                seen.add(id);
+                out.add(c);
+            }
+        }
+        sortByCreatedDesc(out);
+        return out;
+    }
+    public static String formatDuration(long sec) {
+        if (sec < 0) sec = 0;
+        long m = sec / 60, r = sec % 60;
+        return m + ":" + (r < 10 ? "0" : "") + r;
+    }
+
+    // ---------------- v2: WebRTC signaling payloads ----------------
+    /** SDP offer/answer JSON string from JS: {"type":"offer"|"answer","sdp":"..."}. */
+    public static boolean isValidSdp(String json, String wantType) {
+        if (json == null || json.isEmpty() || json.length() > 60000) return false;
+        try {
+            Map<String, Object> m = Json.asMap(Json.parse(json));
+            return wantType.equals(Json.str(m, "type"))
+                    && Json.str(m, "sdp").length() > 20;
+        } catch (Exception e) { return false; }
+    }
+    /** ICE candidate JSON string from JS (RTCIceCandidate.toJSON()). */
+    public static boolean isValidIce(String json) {
+        if (json == null || json.isEmpty() || json.length() > 4000) return false;
+        try {
+            Map<String, Object> m = Json.asMap(Json.parse(json));
+            return Json.str(m, "candidate").startsWith("candidate:");
+        } catch (Exception e) { return false; }
+    }
+    /** Rules-mirror check used by tests: only readBy may change on a message. */
+    public static boolean messageUpdateOnlyReadBy(Map<String, Object> before,
+                                                  Map<String, Object> after, String myUid) {
+        if (before == null || after == null) return false;
+        String[] immutable = {"senderId", "senderName", "text", "type", "data",
+                "mime", "size", "durationSec", "createdAt"};
+        for (String k : immutable) {
+            Object a = before.get(k), b = after.get(k);
+            if (a == null ? b != null : !String.valueOf(a).equals(String.valueOf(b))) return false;
+        }
+        List<String> oldRead = strList(before, "readBy");
+        List<String> newRead = strList(after, "readBy");
+        return newRead.containsAll(oldRead) && newRead.contains(myUid);
+    }
+
     // ---------------- error classification ----------------
     /**
      * Map an HTTP status + response body to a localization key (see L).

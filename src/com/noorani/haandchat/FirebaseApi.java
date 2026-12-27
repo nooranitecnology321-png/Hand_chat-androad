@@ -22,8 +22,12 @@ import java.util.Map;
  *   users/{uid}                 {uid,email,emailLower,name,about,createdAt,updatedAt}
  *   chats/{chatId}              {type,title,members[],memberTitles{uid:name},createdBy,
  *                                createdAt,updatedAt,lastMessage,lastSenderId,lastAt}
- *   chats/{chatId}/messages/{id}{senderId,senderName,text,type,createdAt}
+ *   chats/{chatId}/messages/{id}{senderId,senderName,text,type,createdAt,readBy[],
+ *                                data(base64,media),mime,size,durationSec}
  *   statuses/{id}               {uid,name,text,createdAt}
+ *   calls/{callId}              {callerId,callerName,calleeId,calleeName,type,status,
+ *                                offer,answer,createdAt,updatedAt,endedAt,durationSec}
+ *   calls/{callId}/ice/{id}     {from,candidate,createdAt}
  * Timestamps are epoch millis (integerValue). See firestore.rules.
  */
 public final class FirebaseApi {
@@ -67,7 +71,7 @@ public final class FirebaseApi {
             c.setRequestMethod(method);
             c.setConnectTimeout(15000);
             c.setReadTimeout(20000);
-            c.setRequestProperty("User-Agent", "HAAND-CHAT-Android/1.0");
+            c.setRequestProperty("User-Agent", "HAAND-CHAT-Android/2.0");
             if (auth && !idToken.isEmpty())
                 c.setRequestProperty("Authorization", "Bearer " + idToken);
             String payload = formBody != null ? formBody : jsonBody;
@@ -246,6 +250,8 @@ public final class FirebaseApi {
         p.put("name", name == null ? "" : name.trim());
         p.put("about", about == null ? "" : about.trim());
         p.put("updatedAt", now);
+        p.put("online", Boolean.TRUE);
+        p.put("lastSeen", now);
         // createdAt only set on first write is not distinguishable via PATCH;
         // keep an existing one by reading first when possible.
         Map<String, Object> existing = null;
@@ -343,7 +349,7 @@ public final class FirebaseApi {
 
     public List<Map<String, Object>> listMessages(String chatId) throws ApiException {
         List<Map<String, Object>> msgs =
-                listCollection("chats/" + chatId + "/messages", "createdAt", 200);
+                listCollection("chats/" + chatId + "/messages", "createdAt", 100);
         Core.sortByCreatedAsc(msgs);
         return msgs;
     }
@@ -358,6 +364,7 @@ public final class FirebaseApi {
         msg.put("text", text);
         msg.put("type", type);
         msg.put("createdAt", now);
+        msg.put("readBy", Arrays.asList(uid));
         Map<String, Object> saved = createDoc("chats/" + chatId + "/messages", null, msg);
         // Update chat preview; failure here must not make the user resend (duplicate).
         try {
@@ -389,4 +396,181 @@ public final class FirebaseApi {
     public void deleteStatus(String statusId) throws ApiException {
         deleteDoc("statuses/" + statusId);
     }
+
+    // ---------------- v2: subfields, presence, typing, read ----------------
+    /** PATCH one nested field, e.g. chats/{id} typing.{uid} = now (mask typing.uid). */
+    public void patchSubfield(String path, String parent, String key, Object value)
+            throws ApiException {
+        Map<String, Object> inner = new LinkedHashMap<>();
+        inner.put(key, value);
+        Map<String, Object> plain = new LinkedHashMap<>();
+        plain.put(parent, inner);
+        String q = "?updateMask.fieldPaths=" + Core.urlEncode(parent + "." + key);
+        Resp r = fs("PATCH", "/" + path + q, Json.write(Core.encodeDocument(plain)));
+        parseOk(r);
+    }
+
+    public void setPresence(boolean online) throws ApiException {
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("online", online);
+        p.put("lastSeen", System.currentTimeMillis());
+        patchDoc("users/" + uid, p);
+    }
+
+    public Map<String, Object> getUser(String userUid) throws ApiException {
+        return getDoc("users/" + Core.urlEncode(userUid));
+    }
+
+    public Map<String, Object> getChat(String chatId) throws ApiException {
+        return getDoc("chats/" + chatId);
+    }
+
+    public void setTyping(String chatId) throws ApiException {
+        patchSubfield("chats/" + chatId, "typing", uid, System.currentTimeMillis());
+    }
+
+    public void setChatRead(String chatId, long at) throws ApiException {
+        patchSubfield("chats/" + chatId, "readAt", uid, at);
+    }
+
+    /** Mark one incoming message read (only readBy changes; see rules). */
+    public void markMessageRead(String chatId, Map<String, Object> msg) throws ApiException {
+        Map<String, Object> upd = new LinkedHashMap<>();
+        upd.put("readBy", Core.readByWith(msg, uid));
+        patchDoc("chats/" + chatId + "/messages/" + Core.s(msg, "_id"), upd);
+    }
+
+    /** Count unread incoming messages in a chat (bounded read). */
+    public int countUnread(String chatId, long readAt) throws ApiException {
+        List<Map<String, Object>> msgs =
+                listCollection("chats/" + chatId + "/messages", "createdAt", 100);
+        return Core.unreadCount(msgs, uid, readAt);
+    }
+
+    // ---------------- v2: media messages ----------------
+    /**
+     * Send a photo/voice/file message. dataB64 is base64 (no data: prefix),
+     * already compressed/capped by the caller; validated again here.
+     * preview is the chat-list text (already localized by the caller).
+     */
+    public Map<String, Object> sendMediaMessage(String chatId, String senderName, String type,
+                                                String captionOrName, String dataB64, String mime,
+                                                long durationSec, String preview)
+            throws ApiException {
+        String err = Core.validateMessage(type, captionOrName, dataB64, durationSec);
+        if (!err.isEmpty()) throw new ApiException(err, 400);
+        long now = System.currentTimeMillis();
+        Map<String, Object> msg = new LinkedHashMap<>();
+        msg.put("senderId", uid);
+        msg.put("senderName", senderName == null ? "" : senderName);
+        msg.put("text", captionOrName == null ? "" : captionOrName);
+        msg.put("type", type);
+        msg.put("data", dataB64);
+        msg.put("mime", mime == null ? "" : mime);
+        msg.put("size", Core.base64RawBytes(dataB64));
+        msg.put("durationSec", durationSec);
+        msg.put("createdAt", now);
+        msg.put("readBy", Arrays.asList(uid));
+        Map<String, Object> saved = createDoc("chats/" + chatId + "/messages", null, msg);
+        try {
+            Map<String, Object> upd = new LinkedHashMap<>();
+            upd.put("lastMessage", preview == null ? "" : preview);
+            upd.put("lastSenderId", uid);
+            upd.put("lastAt", now);
+            upd.put("updatedAt", now);
+            patchDoc("chats/" + chatId, upd);
+        } catch (ApiException ignored) { }
+        return saved;
+    }
+
+    // ---------------- v2: calls (Firestore signaling) ----------------
+    public Map<String, Object> createCall(String calleeId, String calleeName, String callerName,
+                                          String type) throws ApiException {
+        long now = System.currentTimeMillis();
+        Map<String, Object> call = new LinkedHashMap<>();
+        call.put("callerId", uid);
+        call.put("callerName", callerName == null ? "" : callerName);
+        call.put("calleeId", calleeId);
+        call.put("calleeName", calleeName == null ? "" : calleeName);
+        call.put("type", type);
+        call.put("status", Core.CALL_RINGING);
+        call.put("offer", "");
+        call.put("answer", "");
+        call.put("createdAt", now);
+        call.put("updatedAt", now);
+        call.put("endedAt", 0L);
+        call.put("durationSec", 0L);
+        return createDoc("calls", null, call);
+    }
+
+    public Map<String, Object> getCall(String callId) throws ApiException {
+        return getDoc("calls/" + callId);
+    }
+
+    public void patchCall(String callId, Map<String, Object> fields) throws ApiException {
+        Map<String, Object> upd = new LinkedHashMap<>(fields);
+        upd.put("updatedAt", System.currentTimeMillis());
+        patchDoc("calls/" + callId, upd);
+    }
+
+    public void setCallOffer(String callId, String offerJson) throws ApiException {
+        Map<String, Object> f = new LinkedHashMap<>();
+        f.put("offer", offerJson);
+        patchCall(callId, f);
+    }
+
+    public void setCallAnswer(String callId, String answerJson) throws ApiException {
+        Map<String, Object> f = new LinkedHashMap<>();
+        f.put("answer", answerJson);
+        f.put("status", Core.CALL_ACCEPTED);
+        patchCall(callId, f);
+    }
+
+    public void setCallStatus(String callId, String status, long durationSec)
+            throws ApiException {
+        Map<String, Object> f = new LinkedHashMap<>();
+        f.put("status", status);
+        f.put("endedAt", System.currentTimeMillis());
+        f.put("durationSec", durationSec);
+        patchCall(callId, f);
+    }
+
+    /** Calls ringing for me right now (caller-side timeout handled by caller). */
+    public List<Map<String, Object>> listIncomingCalls() throws ApiException {
+        List<Map<String, Object>> rows =
+                runQuery(null, "calls", "calleeId", "EQUAL", uid, 20);
+        List<Map<String, Object>> ringing = new ArrayList<>();
+        long now = System.currentTimeMillis();
+        for (Map<String, Object> c : rows) {
+            if (Core.CALL_RINGING.equals(Core.s(c, "status")) && !Core.callTimedOut(c, now))
+                ringing.add(c);
+        }
+        Core.sortByCreatedDesc(ringing);
+        return ringing;
+    }
+
+    /** My call history (outgoing + incoming merged, newest first). */
+    public List<Map<String, Object>> listMyCalls() throws ApiException {
+        List<Map<String, Object>> out =
+                runQuery(null, "calls", "callerId", "EQUAL", uid, 50);
+        List<Map<String, Object>> in =
+                runQuery(null, "calls", "calleeId", "EQUAL", uid, 50);
+        return Core.mergeCalls(out, in);
+    }
+
+    public void addIce(String callId, String candidateJson) throws ApiException {
+        Map<String, Object> ice = new LinkedHashMap<>();
+        ice.put("from", uid);
+        ice.put("candidate", candidateJson);
+        ice.put("createdAt", System.currentTimeMillis());
+        createDoc("calls/" + callId + "/ice", null, ice);
+    }
+
+    public List<Map<String, Object>> listIce(String callId) throws ApiException {
+        List<Map<String, Object>> rows =
+                listCollection("calls/" + callId + "/ice", "createdAt", 100);
+        Core.sortByCreatedAsc(rows);
+        return rows;
+    }
+
 }

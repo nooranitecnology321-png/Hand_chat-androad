@@ -60,9 +60,9 @@ public final class L {
         put("copy_rules", "Firestore Rules کاپي کړئ", "کاپی Firestore Rules", "Copy Firestore Rules");
         put("copied", "کاپي شو ✅", "کاپی شد ✅", "Copied ✅");
         put("guide_body",
-                "ګام په ګام تنظیم:\n\n۱) Firebase Console کې Authentication → Sign-in method → Email/Password فعال کړئ.\n۲) Firestore Database جوړ کړئ (production mode).\n۳) Firestore → Rules ته لاړ شئ، لاندې Rules پېسټ کړئ او Publish کېکاږئ.\n۴) په اپ کې firebaseConfig پېسټ کړئ.\n۵) اکاونټ جوړ کړئ، بیا ملګری هم اکاونټ جوړ کړي؛ د هغه په ایمیل/UID چټ پیل کړئ.\n\nیادونه: عکس/فایل لېږل او رښتینی غږیز/ویډیويي زنګ په بل نسخه کې راځي.",
-                "تنظیم گام‌به‌گام:\n\n۱) در Firebase Console از Authentication → Sign-in method، ‏Email/Password را فعال کنید.\n۲) Firestore Database بسازید (production mode).\n۳) به Firestore → Rules بروید، Rules زیر را پیست و Publish کنید.\n۴) در اپ firebaseConfig را پیست کنید.\n۵) حساب بسازید؛ دوست‌تان هم حساب بسازد و با ایمیل/UID او چت را شروع کنید.\n\nتوجه: ارسال عکس/فایل و تماس صوتی/تصویری واقعی در نسخه بعدی می‌آید.",
-                "Step-by-step setup:\n\n1) In Firebase Console: Authentication → Sign-in method → enable Email/Password.\n2) Create Firestore Database (production mode).\n3) Go to Firestore → Rules, paste the rules below, tap Publish.\n4) Paste firebaseConfig in the app.\n5) Create your account; your friend creates one too, then start a chat with their email/UID.\n\nNote: photo/file sending and real voice/video calls come in a later version.");
+                "ګام په ګام تنظیم:\n\n۱) Firebase Console کې Authentication → Sign-in method → Email/Password فعال کړئ.\n۲) Firestore Database جوړ کړئ (production mode).\n۳) Firestore → Rules ته لاړ شئ، لاندې Rules پېسټ کړئ او Publish کېکاږئ.\n۴) په اپ کې firebaseConfig پېسټ کړئ.\n۵) اکاونټ جوړ کړئ، بیا ملګری هم اکاونټ جوړ کړي؛ د هغه په ایمیل/UID چټ پیل کړئ.\n\nیادونه: په 2.0 نسخه کې چټ، ګروپ، عکس، غږیز پیغام او رښتینی غږیز/ویډیويي زنګ شته. د نویو Rules خپرول اړین دي.",
+                "تنظیم گام‌به‌گام:\n\n۱) در Firebase Console از Authentication → Sign-in method، ‏Email/Password را فعال کنید.\n۲) Firestore Database بسازید (production mode).\n۳) به Firestore → Rules بروید، Rules زیر را پیست و Publish کنید.\n۴) در اپ firebaseConfig را پیست کنید.\n۵) حساب بسازید؛ دوست‌تان هم حساب بسازد و با ایمیل/UID او چت را شروع کنید.\n\nتوجه: در نسخه 2.0 چت، گروه، عکس، پیام صوتی و تماس صوتی/تصویری واقعی هست. نشر Rules جدید لازم است.",
+                "Step-by-step setup:\n\n1) In Firebase Console: Authentication → Sign-in method → enable Email/Password.\n2) Create Firestore Database (production mode).\n3) Go to Firestore → Rules, paste the rules below, tap Publish.\n4) Paste firebaseConfig in the app.\n5) Create your account; your friend creates one too, then start a chat with their email/UID.\n\nNote: version 2.0 has chat, groups, photos, voice messages and real voice/video calls. Publishing the new Rules is required.");
         // auth
         put("login", "ننوتل", "ورود", "Log in");
         put("signup", "اکاونټ جوړول", "ساخت حساب", "Create account");
@@ -107,9 +107,9 @@ public final class L {
         // calls
         put("calls_title", "زنګونه", "تماس‌ها", "Calls");
         put("calls_body",
-                "رښتینی غږیز او ویډیويي زنګ (WebRTC) په بل نسخه کې راځي؛ اوس جعلي زنګ نه ښیو.\n\nاوس کولای شئ ملګري ته «د زنګ غوښتنه» پیغام ولېږئ:",
-                "تماس صوتی و تصویری واقعی (WebRTC) در نسخه بعدی می‌آید؛ حالا تماس جعلی نشان نمی‌دهیم.\n\nحالا می‌توانید به دوست «درخواست تماس» بفرستید:",
-                "Real voice/video calls (WebRTC) come in a later version; we don't fake calls now.\n\nFor now you can send a call-request message to a friend:");
+                "ملګري ته غږیز یا ویډیويي زنګ ووهئ. دواړه موبایلونه باید اپ خلاص ولري او انټرنېټ ولري. د ګروپ زنګ په بل نسخه کې راځي.",
+                "به دوست تماس صوتی یا تصویری بگیرید. هر دو موبایل باید اپ را باز و انترنت داشته باشند. تماس گروهی در نسخه بعدی می‌آید.",
+                "Call a friend with voice or video. Both phones need the app open and internet. Group calls come in a later version.");
         put("call_request", "📞 د زنګ غوښتنه", "📞 درخواست تماس", "📞 Call request");
         put("call_request_q", "دې چټ ته د زنګ غوښتنه ولېږل شي؟",
                 "به این چت درخواست تماس ارسال شود؟", "Send a call request to this chat?");
@@ -128,7 +128,7 @@ public final class L {
         put("theme", "بڼه", "ظاهر", "Theme");
         put("theme_light", "☀️ روښانه", "☀️ روشن", "☀️ Light");
         put("theme_dark", "🌙 تیاره", "🌙 تاریک", "🌙 Dark");
-        put("version", "نسخه 1.0", "نسخه 1.0", "Version 1.0");
+        put("version", "نسخه 2.0", "نسخه 2.0", "Version 2.0");
         put("not_signed_in", "لا ننوتي نه یاست.", "هنوز وارد نشده‌اید.", "You are not signed in yet.");
         put("emoji", "😊", "😊", "😊");
         // errors
@@ -166,6 +166,81 @@ public final class L {
                 "Something went wrong. Please try again.");
         put("err_fill_fields", "ټولې خانې ډکې کړئ.", "همه خانه‌ها را پر کنید.", "Fill in all fields.");
         put("err_message_empty", "پیغام خالي دی.", "پیام خالی است.", "The message is empty.");
+
+        // ---- v2: calls ----
+        put("voice_call", "غږیز زنګ", "تماس صوتی", "Voice call");
+        put("video_call", "ویډیويي زنګ", "تماس تصویری", "Video call");
+        put("calling", "زنګ وهل کېږي…", "در حال تماس…", "Calling…");
+        put("ringing", "زنګ راځي…", "تماس ورودی…", "Incoming call…");
+        put("incoming_voice", "غږیز زنګ راځي", "تماس صوتی ورودی", "Incoming voice call");
+        put("incoming_video", "ویډیويي زنګ راځي", "تماس تصویری ورودی", "Incoming video call");
+        put("accept", "منل", "قبول", "Accept");
+        put("reject", "ردول", "رد", "Reject");
+        put("end_call", "زنګ ختمول", "پایان تماس", "End call");
+        put("mute", "غږ بندول", "بی‌صدا", "Mute");
+        put("unmute", "غږ خلاصول", "با صدا", "Unmute");
+        put("camera_off", "کمره بندول", "بستن دوربین", "Camera off");
+        put("camera_on", "کمره خلاصول", "باز کردن دوربین", "Camera on");
+        put("speaker", "لوډسپیکر", "بلندگو", "Speaker");
+        put("connected", "ونښلول شو", "وصل شد", "Connected");
+        put("connecting", "نښلول کېږي…", "در حال وصل شدن…", "Connecting…");
+        put("call_ended", "زنګ ختم شو", "تماس تمام شد", "Call ended");
+        put("call_rejected", "زنګ رد شو", "تماس رد شد", "Call rejected");
+        put("call_missed", "زنګ له لاسه وتلی", "تماس از دست رفته", "Missed call");
+        put("call_outgoing", "وتلی زنګ", "تماس خروجی", "Outgoing call");
+        put("call_incoming", "راغلی زنګ", "تماس ورودی", "Incoming call");
+        put("call_log", "د زنګونو تاریخ", "تاریخچه تماس‌ها", "Call history");
+        put("no_call_log", "لا زنګ نشته.", "هنوز تماسی نیست.", "No calls yet.");
+        put("call_friend", "ملګري ته زنګ ووهئ", "تماس به دوست", "Call a friend");
+        put("group_call_later", "د ګروپ زنګ په بل نسخه کې راځي.",
+                "تماس گروهی در نسخه بعدی می‌آید.", "Group calls come in a later version.");
+        put("err_call_perm",
+                "د زنګ لپاره د مایک/کمرې اجازه پکار ده. اجازه ورکړئ او بیا هڅه وکړئ.",
+                "برای تماس اجازه میکروفون/دوربین لازم است. اجازه بدهید و دوباره کوشش کنید.",
+                "Calls need microphone/camera permission. Allow it and try again.");
+        put("err_call_failed",
+                "زنګ ونښلول نه شو. انټرنېټ وګورئ؛ په ځینو شبکو کې زنګ نه نښلي.",
+                "تماس وصل نشد. انترنت را بررسی کنید؛ در بعضی شبکه‌ها تماس وصل نمی‌شود.",
+                "The call could not connect. Check internet; on some networks calls cannot connect.");
+        put("err_call_busy", "تاسو لا په بل زنګ کې یاست.", "شما در تماس دیگری هستید.",
+                "You are already in another call.");
+        // ---- v2: media ----
+        put("attach", "نښلول", "پیوست", "Attach");
+        put("send_photo", "🖼️ عکس ولېږئ", "🖼️ ارسال عکس", "🖼️ Send photo");
+        put("send_file", "📎 فایل ولېږئ", "📎 ارسال فایل", "📎 Send file");
+        put("voice_msg", "غږیز پیغام", "پیام صوتی", "Voice message");
+        put("record_start", "🎤 غږ ثبت کړئ", "🎤 ضبط صدا", "🎤 Record voice");
+        put("record_stop", "⏹️ ثبت ختم او ولېږئ", "⏹️ پایان و ارسال", "⏹️ Stop and send");
+        put("recording", "ثبتېږي…", "در حال ضبط…", "Recording…");
+        put("play", "▶️ غږول", "▶️ پخش", "▶️ Play");
+        put("pause", "⏸️ درول", "⏸️ توقف", "⏸️ Pause");
+        put("photo", "عکس", "عکس", "Photo");
+        put("file", "فایل", "فایل", "File");
+        put("preview_photo", "🖼️ عکس", "🖼️ عکس", "🖼️ Photo");
+        put("preview_voice", "🎤 غږیز پیغام", "🎤 پیام صوتی", "🎤 Voice message");
+        put("preview_file", "📎 فایل", "📎 فایل", "📎 File");
+        put("preview_call_request", "📞 د زنګ غوښتنه", "📞 درخواست تماس", "📞 Call request");
+        put("err_too_big",
+                "دا ډېر لوی دی. عکس/فایل باید له 500KB کوچنی وي او غږیز پیغام تر ۶۰ ثانیو.",
+                "این خیلی بزرگ است. عکس/فایل باید کمتر از 500KB و پیام صوتی تا ۶۰ ثانیه باشد.",
+                "That is too big. Photos/files must be under 500KB and voice messages up to 60 seconds.");
+        put("err_media", "دا عکس/فایل ونه لوستل شو. بل وټاکئ.",
+                "این عکس/فایل خوانده نشد. دیگری را انتخاب کنید.",
+                "That photo/file could not be read. Choose another.");
+        put("err_mic_perm", "د غږیز پیغام لپاره د مایک اجازه پکار ده.",
+                "برای پیام صوتی اجازه میکروفون لازم است.",
+                "Voice messages need microphone permission.");
+        // ---- v2: presence / typing / notifications ----
+        put("online", "آنلاین", "آنلاین", "Online");
+        put("last_seen", "وروستی لیدل", "آخرین بازدید", "Last seen");
+        put("typing", "لیکل کوي…", "در حال نوشتن…", "Typing…");
+        put("new_message_notif", "نوی پیغام", "پیام جدید", "New message");
+        put("notif_online", "HAAND CHAT آنلاین دی", "HAAND CHAT آنلاین است", "HAAND CHAT is online");
+        put("notif_note",
+                "خبرتیاوې هغه وخت راځي چې اپ خلاص یا په شا کې چلېږي. که اپ په بشپړ ډول بند شي، خبرتیا نه راځي.",
+                "اعلان‌ها وقتی می‌آیند که اپ باز یا در پس‌زمینه در حال اجرا باشد. اگر اپ کاملاً بسته شود، اعلان نمی‌آید.",
+                "Notifications arrive while the app is open or running in the background. If the app is fully closed, no notification arrives.");
+
     }
 
     public static String t(String lang, String key) {

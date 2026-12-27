@@ -1,36 +1,69 @@
 package com.noorani.haandchat;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.AudioManager;
+import android.media.MediaPlayer;
+import android.media.MediaRecorder;
+import android.media.Ringtone;
+import android.media.RingtoneManager;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Vibrator;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
+import android.util.Base64;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
+import android.webkit.WebChromeClient;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
@@ -39,11 +72,12 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * HAAND CHAT v1.0 — original WhatsApp-style chat UI (not a copy of WhatsApp assets).
- * Real online chat through the user's own Firebase project (Auth + Firestore REST).
- * No fake users, messages or statuses: every list comes from Firestore, and empty
- * states say so. Voice/video calls are honestly labelled as a later version;
- * the Calls tab sends a real call-request message instead.
+ * HAAND CHAT v2.0 — original WhatsApp-style chat UI (not a copy of WhatsApp assets).
+ * Real online chat, groups, photo/voice/file messages and 1-to-1 WebRTC
+ * voice/video calls (Firestore signaling) through the user's own Firebase
+ * project (Auth + Firestore REST, free Spark plan). No fake users, messages,
+ * statuses or calls. Group calls and killed-app push are labelled honestly
+ * as later versions (push needs FCM + a server).
  */
 public class MainActivity extends Activity {
     private SharedPreferences prefs;
@@ -52,7 +86,7 @@ public class MainActivity extends Activity {
     private Core.Config cfg;
     private FirebaseApi api;
 
-    private String screen = "setup";   // setup | auth | guide | main | chat | newchat | newgroup
+    private String screen = "setup";   // setup | auth | guide | main | chat | newchat | newgroup | call | incoming
     private String guideReturn = "setup";
     private String tab = "chats";      // chats | status | calls | profile
     private boolean authSignup = false;
@@ -70,10 +104,53 @@ public class MainActivity extends Activity {
     private ScrollView messagesScroll;
     private EditText messageInput;
     private boolean emojiOpen = false;
+    private String draftText = "";
+    private TextView chatSubtitleView;
+
+    // v2 state
+    private final Map<String, Integer> unreadCounts = new HashMap<>();
+    private final Set<String> markedReadIds = new HashSet<>();
+    private final Map<String, Bitmap> imageCache = new HashMap<>();
+    private List<Map<String, Object>> callLog = new ArrayList<>();
+    private boolean callsLoaded = false, busyCalls = false;
+    private Map<String, Object> otherProfile;
+    private long lastTypingSentAt = 0;
+
+    // call state
+    private Map<String, Object> activeCall;
+    private Map<String, Object> incomingCall;
+    private boolean iAmCaller = false, callVideo = false, callConnected = false;
+    private boolean callMuted = false, callCameraOff = false, callSpeaker = false;
+    private boolean answerApplied = false, calleeStarted = false, callEnding = false;
+    private final Set<String> seenIceIds = new HashSet<>();
+    private WebView callWebView;
+    private TextView callStatusView, callTimerView;
+    private Button muteBtn, cameraBtn, speakerBtn;
+    private long callRingStartedAt = 0, callConnectedAt = 0;
+    private Ringtone ringtone;
+    private Vibrator vibrator;
+
+    // voice recording / playback
+    private MediaRecorder recorder;
+    private File recordFile;
+    private long recordStartedAt = 0;
+    private boolean recording = false;
+    private Button recordBtn;
+    private MediaPlayer player;
+    private String playingMsgId = "";
+
+    private static final int REQ_PERMS = 41;
+    private static final int REQ_IMAGE = 42;
+    private static final int REQ_FILE = 43;
+    private Runnable pendingAfterPerms;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService exec = Executors.newCachedThreadPool();
     private Runnable poller;
+    private Runnable globalPoller;   // presence heartbeat, all screens
+    private Runnable incomingPoller; // incoming-call check, all screens
+    private Runnable callPoller;     // active-call signaling
+    private Runnable callTimerTick;
 
     // ---------------- lifecycle ----------------
     @Override protected void onCreate(Bundle saved) {
@@ -88,16 +165,78 @@ public class MainActivity extends Activity {
         else screen = "main";
         render();
         if ("main".equals(screen)) { loadChats(false); loadMyProfile(); }
+        requestNotificationPermission();
+        startGlobalPolling();
+        if (api != null && api.signedIn()) {
+            NotifyService.start(this);
+            setPresenceAsync(true);
+        }
+        handleIntent(getIntent());
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIntent(intent);
+    }
+
+    private void handleIntent(Intent intent) {
+        if (intent == null || api == null || !api.signedIn()) return;
+        String callId = intent.getStringExtra("incomingCallId");
+        String chatId = intent.getStringExtra("openChatId");
+        if (callId != null && !callId.isEmpty() && activeCall == null) {
+            exec.execute(() -> {
+                try {
+                    Map<String, Object> call = api.getCall(callId);
+                    handler.post(() -> {
+                        if (call != null && Core.CALL_RINGING.equals(Core.s(call, "status"))
+                                && !Core.callTimedOut(call, System.currentTimeMillis()))
+                            showIncomingCall(call);
+                    });
+                } catch (Exception ignored) { }
+            });
+        } else if (chatId != null && !chatId.isEmpty()) {
+            exec.execute(() -> {
+                try {
+                    Map<String, Object> chat = api.getChat(chatId);
+                    handler.post(() -> { if (chat != null) openChatScreen(chat); });
+                } catch (Exception ignored) { }
+            });
+        }
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (api != null && api.signedIn()) {
+            NotifyService.start(this);
+            setPresenceAsync(true);
+            startGlobalPolling();
+        }
+    }
+
+    @Override protected void onPause() {
+        if (api != null && api.signedIn() && activeCall == null) setPresenceAsync(false);
+        super.onPause();
     }
 
     @Override protected void onDestroy() {
         stopPolling();
+        if (globalPoller != null) handler.removeCallbacks(globalPoller);
+        if (incomingPoller != null) handler.removeCallbacks(incomingPoller);
+        stopCallPolling();
+        stopRinging();
+        releasePlayer();
+        if (recording) stopRecording(false);
         exec.shutdownNow();
         super.onDestroy();
     }
 
     @Override public void onBackPressed() {
-        if ("chat".equals(screen) || "newchat".equals(screen) || "newgroup".equals(screen)) {
+        if ("call".equals(screen)) {
+            endCall(Core.CALL_ENDED, true);
+        } else if ("incoming".equals(screen)) {
+            rejectIncomingCall();
+        } else if ("chat".equals(screen) || "newchat".equals(screen) || "newgroup".equals(screen)) {
             screen = "main"; tab = "chats"; render(); loadChats(true);
         } else if ("guide".equals(screen)) {
             screen = guideReturn; render();
@@ -129,6 +268,7 @@ public class MainActivity extends Activity {
     }
 
     private void clearSession() {
+        NotifyService.stop(this);
         prefs.edit().remove("idToken").remove("refreshToken")
                 .remove("uid").remove("email").apply();
         chats.clear(); statuses.clear(); messages.clear();
@@ -324,12 +464,16 @@ public class MainActivity extends Activity {
         poller = () -> {
             if ("chat".equals(screen) && openChat != null) {
                 loadMessages(true);
+                refreshChatMeta();
                 handler.postDelayed(poller, 5000);
             } else if ("main".equals(screen) && "chats".equals(tab)) {
                 loadChats(true);
                 handler.postDelayed(poller, 15000);
             } else if ("main".equals(screen) && "status".equals(tab)) {
                 loadStatuses(true);
+                handler.postDelayed(poller, 20000);
+            } else if ("main".equals(screen) && "calls".equals(tab)) {
+                loadCallLog(true);
                 handler.postDelayed(poller, 20000);
             }
         };
@@ -339,6 +483,78 @@ public class MainActivity extends Activity {
 
     private void stopPolling() {
         if (poller != null) handler.removeCallbacks(poller);
+    }
+
+    /** Incoming-call check + presence heartbeat, whichever screen is showing. */
+    private void startGlobalPolling() {
+        if (globalPoller != null) handler.removeCallbacks(globalPoller);
+        globalPoller = () -> {
+            if (api != null && api.signedIn()) {
+                if (activeCall == null && incomingCall == null
+                        && !"call".equals(screen) && !"incoming".equals(screen)) {
+                    checkIncomingCalls();
+                }
+                setPresenceAsync(true);
+            }
+            handler.postDelayed(globalPoller, 30000);
+        };
+        // First incoming-call check sooner than the 30s heartbeat cadence:
+        handler.postDelayed(() -> {
+            if (api != null && api.signedIn() && activeCall == null && incomingCall == null)
+                checkIncomingCalls();
+        }, 1500);
+        handler.postDelayed(globalPoller, 30000);
+        // Faster incoming-call cadence while the app is open:
+        if (incomingPoller != null) handler.removeCallbacks(incomingPoller);
+        incomingPoller = new Runnable() {
+            @Override public void run() {
+                if (api != null && api.signedIn() && activeCall == null
+                        && incomingCall == null && !"call".equals(screen)
+                        && !"incoming".equals(screen)) {
+                    checkIncomingCalls();
+                }
+                handler.postDelayed(this, 4000);
+            }
+        };
+        handler.postDelayed(incomingPoller, 4000);
+    }
+
+    private void setPresenceAsync(boolean online) {
+        if (api == null || !api.signedIn()) return;
+        exec.execute(() -> {
+            try { api.setPresence(online); } catch (Exception ignored) { }
+        });
+    }
+
+    private void requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_PERMS);
+        }
+    }
+
+    /** Run action now if perms granted, else request and run after grant. */
+    private void withPermissions(String[] perms, Runnable action) {
+        boolean all = true;
+        for (String p : perms) {
+            if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) all = false;
+        }
+        if (all) { action.run(); return; }
+        pendingAfterPerms = action;
+        requestPermissions(perms, REQ_PERMS);
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions,
+                                                     int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_PERMS || pendingAfterPerms == null) return;
+        boolean all = grantResults.length > 0;
+        for (int r : grantResults) if (r != PackageManager.PERMISSION_GRANTED) all = false;
+        Runnable action = pendingAfterPerms;
+        pendingAfterPerms = null;
+        if (all) action.run();
+        else toast(t("err_call_perm"));
     }
 
     // ---------------- root render ----------------
@@ -356,6 +572,8 @@ public class MainActivity extends Activity {
             case "chat": root.addView(chatView()); break;
             case "newchat": root.addView(newChatView()); break;
             case "newgroup": root.addView(newGroupView()); break;
+            case "call": root.addView(callView()); break;
+            case "incoming": root.addView(incomingCallView()); break;
             default: root.addView(mainView()); break;
         }
         setContentView(root);
@@ -379,8 +597,13 @@ public class MainActivity extends Activity {
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
         texts.addView(tv(title, 19, Color.WHITE, true));
-        if (subtitle != null && !subtitle.isEmpty())
-            texts.addView(tv(subtitle, 12, Color.parseColor("#CFE8E2"), false));
+        if (subtitle != null && !subtitle.isEmpty()) {
+            chatSubtitleView = tv(subtitle, 12, Color.parseColor("#CFE8E2"), false);
+            texts.addView(chatSubtitleView);
+        } else {
+            chatSubtitleView = tv("", 12, Color.parseColor("#CFE8E2"), false);
+            texts.addView(chatSubtitleView);
+        }
         h.addView(texts, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
         ((LinearLayout.LayoutParams) texts.getLayoutParams()).weight = 1;
         if (onRefresh != null) {
@@ -461,7 +684,10 @@ public class MainActivity extends Activity {
             toast(t("saved"));
             screen = (api != null && api.signedIn()) ? "main" : "auth";
             render();
-            if ("main".equals(screen)) { loadChats(false); loadMyProfile(); }
+            if ("main".equals(screen)) {
+                loadChats(false); loadMyProfile();
+                NotifyService.start(this); setPresenceAsync(true);
+            }
         });
         c.addView(save, lpM(ViewGroup.LayoutParams.MATCH_PARENT, dp(52), 0, 0, 0, 10));
         Button guide = ghostBtn(t("guide"));
@@ -540,6 +766,8 @@ public class MainActivity extends Activity {
             }, () -> {
                 screen = "main"; tab = "chats"; render();
                 loadChats(false);
+                NotifyService.start(this); setPresenceAsync(true);
+                requestNotificationPermission();
             });
         });
         form.addView(submit, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
@@ -590,6 +818,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT));
         Runnable refresh = () -> {
             if ("status".equals(tab)) loadStatuses(false);
+            else if ("calls".equals(tab)) { loadChats(false); loadCallLog(false); }
             else loadChats(false);
         };
         root.addView(header(t("app_name"), t("tagline"), null, refresh));
@@ -632,7 +861,7 @@ public class MainActivity extends Activity {
                 render();
                 if ("chats".equals(tab) && !chatsLoaded) loadChats(false);
                 if ("status".equals(tab) && !statusLoaded) loadStatuses(false);
-                if ("calls".equals(tab) && !chatsLoaded) loadChats(false);
+                if ("calls".equals(tab)) { if (!chatsLoaded) loadChats(false); loadCallLog(false); }
             });
             LinearLayout.LayoutParams p = lp(0, ViewGroup.LayoutParams.WRAP_CONTENT);
             p.weight = 1;
@@ -728,7 +957,24 @@ public class MainActivity extends Activity {
         tp.weight = 1;
         row.addView(texts, tp);
         long when = Core.chatTime(chat);
-        if (when > 0) row.addView(tv(formatTime(when), 12, col("sub"), false));
+        int unread = unreadCounts.containsKey(Core.s(chat, "_id"))
+                ? unreadCounts.get(Core.s(chat, "_id")) : 0;
+        LinearLayout meta = new LinearLayout(this);
+        meta.setOrientation(LinearLayout.VERTICAL);
+        meta.setGravity(Gravity.END);
+        if (when > 0) meta.addView(tv(formatTime(when), 12,
+                unread > 0 ? col("accent") : col("sub"), unread > 0));
+        if (unread > 0) {
+            TextView badge = tv(String.valueOf(unread), 12, Color.WHITE, true);
+            badge.setGravity(Gravity.CENTER);
+            badge.setBackground(rounded(col("accent2"), 12));
+            badge.setPadding(dp(8), dp(2), dp(8), dp(2));
+            meta.addView(badge, lpM(ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 0, 4, 0, 0));
+            prevV.setTextColor(col("text"));
+            prevV.setTypeface(Typeface.DEFAULT_BOLD);
+        }
+        row.addView(meta);
         row.setOnClickListener(v -> openChatScreen(chat));
         return row;
     }
@@ -823,6 +1069,9 @@ public class MainActivity extends Activity {
         body.setPadding(0, dp(8), 0, 0);
         info.addView(body);
         top.addView(info);
+        TextView friendLabel = tv(t("call_friend"), 16, col("text"), true);
+        friendLabel.setPadding(0, dp(14), 0, dp(4));
+        top.addView(friendLabel);
         c.addView(top);
         callsListBox = new LinearLayout(this);
         callsListBox.setOrientation(LinearLayout.VERTICAL);
@@ -830,6 +1079,14 @@ public class MainActivity extends Activity {
         c.addView(scrollOf(callsListBox));
         renderCallRows();
         return c;
+    }
+
+    private String otherUidOf(Map<String, Object> chat) {
+        if (api == null) return "";
+        for (String uid : Core.strList(chat, "members")) {
+            if (!uid.equals(api.uid())) return uid;
+        }
+        return "";
     }
 
     private void renderCallRows() {
@@ -844,33 +1101,104 @@ public class MainActivity extends Activity {
             go.setOnClickListener(v -> { tab = "chats"; render(); });
             box.addView(go, lpM(ViewGroup.LayoutParams.MATCH_PARENT, dp(50), 0, 14, 0, 0));
             callsListBox.addView(box);
-            return;
         }
         for (Map<String, Object> chat : chats) {
             String title = Core.chatTitle(chat, api == null ? "" : api.uid(), t("group"));
+            boolean isGroup = "group".equals(Core.s(chat, "type"));
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(dp(14), dp(10), dp(14), dp(10));
-            row.addView(avatar(title, 48));
+            row.addView(avatar(isGroup ? "👥" : title, 48));
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            texts.setPadding(dp(12), 0, dp(8), 0);
             TextView titleV = tv(title, 16, col("text"), true);
-            titleV.setPadding(dp(12), 0, dp(12), 0);
             titleV.setSingleLine(true);
+            texts.addView(titleV);
+            if (isGroup) texts.addView(tv(t("group_call_later"), 12, col("sub"), false));
             LinearLayout.LayoutParams tp = lp(0, ViewGroup.LayoutParams.WRAP_CONTENT);
             tp.weight = 1;
-            row.addView(titleV, tp);
-            Button req = primaryBtn(t("call_request"));
-            req.setOnClickListener(v -> confirm(t("call_request_q"), () ->
-                    async(true, () -> api.sendMessage(Core.s(chat, "_id"), myName(),
-                                    t("call_request_msg"), "call_request"),
-                            () -> {
-                                toast(t("call_request_sent"));
-                                openChatScreen(chat);
-                            })));
-            row.addView(req);
+            row.addView(texts, tp);
+            if (!isGroup) {
+                String otherUid = otherUidOf(chat);
+                Button voice = btn("📞", col("accent"), Color.WHITE);
+                voice.setContentDescription(t("voice_call"));
+                voice.setOnClickListener(v -> startCall(otherUid, title, false));
+                row.addView(voice, lp(dp(52), dp(52)));
+                Button video = btn("🎥", col("surface"), col("accent"));
+                video.setContentDescription(t("video_call"));
+                video.setOnClickListener(v -> startCall(otherUid, title, true));
+                LinearLayout.LayoutParams vp = lp(dp(52), dp(52));
+                vp.setMargins(dp(6), 0, 0, 0);
+                row.addView(video, vp);
+            }
+            row.setOnClickListener(v -> openChatScreen(chat));
             callsListBox.addView(row);
             callsListBox.addView(divider());
         }
+        // Call history
+        TextView logLabel = tv(t("call_log"), 16, col("text"), true);
+        logLabel.setPadding(dp(14), dp(16), dp(14), dp(6));
+        callsListBox.addView(logLabel);
+        if (callLog.isEmpty()) {
+            TextView empty = tv(callsLoaded ? t("no_call_log") : t("loading"),
+                    14, col("sub"), false);
+            empty.setPadding(dp(14), dp(8), dp(14), dp(20));
+            callsListBox.addView(empty);
+            return;
+        }
+        for (Map<String, Object> call : callLog) {
+            String name = Core.otherCallName(call, api == null ? "" : api.uid());
+            boolean video = "video".equals(Core.s(call, "type"));
+            String dirKey = Core.callDirectionKey(call, api == null ? "" : api.uid());
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(14), dp(10), dp(14), dp(10));
+            row.addView(avatar(name, 48));
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            texts.setPadding(dp(12), 0, dp(8), 0);
+            texts.addView(tv(name, 16,
+                    "call_missed".equals(dirKey) ? Color.parseColor("#D32F2F") : col("text"), true));
+            String sub = (video ? "🎥 " : "📞 ") + t(dirKey)
+                    + " • " + formatTime(Core.l(call, "createdAt"));
+            long dur = Core.l(call, "durationSec");
+            if (dur > 0) sub += " • " + Core.formatDuration(dur);
+            texts.addView(tv(sub, 13, col("sub"), false));
+            LinearLayout.LayoutParams tp = lp(0, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tp.weight = 1;
+            row.addView(texts, tp);
+            String otherUid = Core.otherCallParty(call, api == null ? "" : api.uid());
+            Button again = btn(video ? "🎥" : "📞", col("surface"), col("accent"));
+            again.setContentDescription(t(video ? "video_call" : "voice_call"));
+            again.setOnClickListener(v -> startCall(otherUid, name, video));
+            row.addView(again, lp(dp(52), dp(52)));
+            callsListBox.addView(row);
+            callsListBox.addView(divider());
+        }
+    }
+
+    private void loadCallLog(boolean silent) {
+        if (api == null || !api.signedIn() || busyCalls) return;
+        busyCalls = true;
+        exec.execute(() -> {
+            try {
+                List<Map<String, Object>> rows = api.listMyCalls();
+                handler.post(() -> {
+                    busyCalls = false;
+                    callLog = rows;
+                    callsLoaded = true;
+                    renderCallRows();
+                });
+            } catch (FirebaseApi.ApiException e) {
+                handler.post(() -> {
+                    busyCalls = false;
+                    if (!silent) showError(e.key);
+                });
+            }
+        });
     }
 
     private View profileTab() {
@@ -981,11 +1309,15 @@ public class MainActivity extends Activity {
         c.addView(change, lpM(ViewGroup.LayoutParams.MATCH_PARENT, dp(50), 0, 10, 0, 0));
         Button out = btn(t("sign_out"), Color.parseColor("#D32F2F"), Color.WHITE);
         out.setOnClickListener(v -> confirm(t("sign_out_q"), () -> {
+            setPresenceAsync(false);
             clearSession();
             screen = "auth";
             render();
         }));
         c.addView(out, lpM(ViewGroup.LayoutParams.MATCH_PARENT, dp(50), 0, 10, 0, 0));
+        TextView notifNote = tv(t("notif_note"), 12, col("sub"), false);
+        notifNote.setPadding(0, dp(14), 0, 0);
+        c.addView(notifNote);
         TextView ver = tv(t("app_name") + " • " + t("version"), 12, col("sub"), false);
         ver.setGravity(Gravity.CENTER);
         ver.setPadding(0, dp(16), 0, dp(8));
@@ -1016,9 +1348,23 @@ public class MainActivity extends Activity {
         exec.execute(() -> {
             try {
                 List<Map<String, Object>> rows = api.listMyChats();
+                Map<String, Integer> counts = new HashMap<>();
+                for (Map<String, Object> chat : rows) {
+                    String chatId = Core.s(chat, "_id");
+                    long readAt = Core.nestedLong(chat, "readAt", api.uid());
+                    if (!api.uid().equals(Core.s(chat, "lastSenderId"))
+                            && Core.chatTime(chat) > readAt) {
+                        try { counts.put(chatId, api.countUnread(chatId, readAt)); }
+                        catch (Exception ignored) { counts.put(chatId, 1); }
+                    } else {
+                        counts.put(chatId, 0);
+                    }
+                }
                 handler.post(() -> {
                     busyChats = false;
                     chats = rows;
+                    unreadCounts.clear();
+                    unreadCounts.putAll(counts);
                     chatsLoaded = true;
                     renderChatRows();
                     renderCallRows();
@@ -1065,6 +1411,7 @@ public class MainActivity extends Activity {
                     if (openChat != null && chatId.equals(Core.s(openChat, "_id"))) {
                         messages = rows;
                         renderMessages();
+                        markOpenChatRead(chatId, rows);
                     }
                 });
             } catch (FirebaseApi.ApiException e) {
@@ -1173,12 +1520,61 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT));
         String title = openChat == null ? t("tab_chats")
                 : Core.chatTitle(openChat, api == null ? "" : api.uid(), t("group"));
-        String subtitle = "";
-        if (openChat != null && "group".equals(Core.s(openChat, "type")))
-            subtitle = Core.strList(openChat, "members").size() + " " + t("members");
-        root.addView(header(title, subtitle,
-                () -> { screen = "main"; tab = "chats"; render(); loadChats(true); },
-                () -> loadMessages(false)));
+        boolean isGroup = openChat != null && "group".equals(Core.s(openChat, "type"));
+        String subtitle = isGroup
+                ? Core.strList(openChat, "members").size() + " " + t("members") : "";
+        // Custom header: back, title/subtitle (presence/typing), call buttons, refresh.
+        LinearLayout h = new LinearLayout(this);
+        h.setOrientation(LinearLayout.HORIZONTAL);
+        h.setGravity(Gravity.CENTER_VERTICAL);
+        h.setBackgroundColor(col("header"));
+        h.setPadding(dp(8), dp(10), dp(8), dp(10));
+        Button back = btn(L.isRtl(lang) ? "→" : "←", Color.TRANSPARENT, Color.WHITE);
+        back.setTextSize(20);
+        back.setContentDescription(t("back"));
+        back.setOnClickListener(v -> {
+            screen = "main"; tab = "chats"; render(); loadChats(true);
+        });
+        h.addView(back, lp(dp(48), dp(48)));
+        h.addView(avatar(isGroup ? "👥" : title, 42));
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setPadding(dp(10), 0, dp(6), 0);
+        TextView titleV = tv(title, 18, Color.WHITE, true);
+        titleV.setSingleLine(true);
+        texts.addView(titleV);
+        chatSubtitleView = tv(subtitle, 12, Color.parseColor("#CFE8E2"), false);
+        chatSubtitleView.setSingleLine(true);
+        texts.addView(chatSubtitleView);
+        LinearLayout.LayoutParams tp = lp(0, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tp.weight = 1;
+        h.addView(texts, tp);
+        if (openChat != null) {
+            String otherUid = otherUidOf(openChat);
+            Button voice = btn("📞", Color.TRANSPARENT, Color.WHITE);
+            voice.setTextSize(19);
+            voice.setContentDescription(t("voice_call"));
+            voice.setOnClickListener(v -> {
+                if (isGroup) toast(t("group_call_later"));
+                else startCall(otherUid, title, false);
+            });
+            h.addView(voice, lp(dp(48), dp(48)));
+            Button video = btn("🎥", Color.TRANSPARENT, Color.WHITE);
+            video.setTextSize(19);
+            video.setContentDescription(t("video_call"));
+            video.setOnClickListener(v -> {
+                if (isGroup) toast(t("group_call_later"));
+                else startCall(otherUid, title, true);
+            });
+            h.addView(video, lp(dp(48), dp(48)));
+        }
+        Button refresh = btn("⟳", Color.TRANSPARENT, Color.WHITE);
+        refresh.setTextSize(20);
+        refresh.setContentDescription(t("refresh"));
+        refresh.setOnClickListener(v -> { loadMessages(false); refreshChatMeta(); });
+        h.addView(refresh, lp(dp(48), dp(48)));
+        root.addView(h);
+
         messagesBox = new LinearLayout(this);
         messagesBox.setOrientation(LinearLayout.VERTICAL);
         messagesBox.setPadding(dp(10), dp(10), dp(10), dp(10));
@@ -1196,22 +1592,145 @@ public class MainActivity extends Activity {
         composer.setPadding(dp(8), dp(6), dp(8), dp(8));
         Button emoji = btn(t("emoji"), col("surface"), col("text"));
         emoji.setTextSize(18);
-        emoji.setOnClickListener(v -> { emojiOpen = !emojiOpen; render(); });
-        composer.addView(emoji, lp(dp(52), dp(52)));
+        emoji.setOnClickListener(v -> {
+            draftText = messageInput == null ? "" : messageInput.getText().toString();
+            emojiOpen = !emojiOpen;
+            render();
+        });
+        composer.addView(emoji, lp(dp(48), dp(52)));
+        Button attach = btn("📎", col("surface"), col("text"));
+        attach.setTextSize(18);
+        attach.setContentDescription(t("attach"));
+        attach.setOnClickListener(v -> showAttachDialog());
+        LinearLayout.LayoutParams ap = lp(dp(48), dp(52));
+        ap.setMargins(dp(4), 0, 0, 0);
+        composer.addView(attach, ap);
         messageInput = input(t("message_hint"), true, false, false);
+        if (!draftText.isEmpty()) {
+            messageInput.setText(draftText);
+            messageInput.setSelection(draftText.length());
+        }
         messageInput.setMinLines(1);
         messageInput.setMaxLines(4);
+        messageInput.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s2, int a, int b, int d) { }
+            public void onTextChanged(CharSequence s2, int a, int b, int d) {
+                maybeSendTyping();
+            }
+            public void afterTextChanged(Editable s2) { }
+        });
         LinearLayout.LayoutParams ip = lp(0, ViewGroup.LayoutParams.WRAP_CONTENT);
         ip.weight = 1;
         ip.setMargins(dp(6), 0, dp(6), 0);
         composer.addView(messageInput, ip);
+        recordBtn = btn(recording ? "⏹️" : "🎤",
+                recording ? Color.parseColor("#D32F2F") : col("surface"),
+                recording ? Color.WHITE : col("text"));
+        recordBtn.setTextSize(18);
+        recordBtn.setContentDescription(t("voice_msg"));
+        recordBtn.setOnClickListener(v -> {
+            if (recording) stopRecording(true);
+            else startRecording();
+        });
+        composer.addView(recordBtn, lp(dp(48), dp(52)));
         Button send = btn("➤", col("accent"), Color.WHITE);
         send.setTextSize(18);
         send.setContentDescription(t("send"));
         send.setOnClickListener(v -> sendCurrentMessage());
-        composer.addView(send, lp(dp(52), dp(52)));
+        LinearLayout.LayoutParams sp = lp(dp(52), dp(52));
+        sp.setMargins(dp(4), 0, 0, 0);
+        composer.addView(send, sp);
         root.addView(composer);
+        refreshChatMeta();
         return root;
+    }
+
+    private void maybeSendTyping() {
+        if (openChat == null || api == null || !api.signedIn()) return;
+        long now = System.currentTimeMillis();
+        if (now - lastTypingSentAt < 2500) return;
+        lastTypingSentAt = now;
+        final String chatId = Core.s(openChat, "_id");
+        exec.execute(() -> {
+            try { api.setTyping(chatId); } catch (Exception ignored) { }
+        });
+    }
+
+    /** Presence/typing subtitle + fresh chat doc. */
+    private void refreshChatMeta() {
+        if (api == null || !api.signedIn() || openChat == null) return;
+        final String chatId = Core.s(openChat, "_id");
+        final String otherUid = otherUidOf(openChat);
+        final boolean isGroup = "group".equals(Core.s(openChat, "type"));
+        exec.execute(() -> {
+            try {
+                Map<String, Object> chat = api.getChat(chatId);
+                Map<String, Object> other = otherUid.isEmpty() ? null : api.getUser(otherUid);
+                handler.post(() -> {
+                    if (!"chat".equals(screen) || openChat == null
+                            || !chatId.equals(Core.s(openChat, "_id"))) return;
+                    if (chat != null) openChat = chat;
+                    if (other != null) otherProfile = other;
+                    if (chatSubtitleView == null) return;
+                    long now = System.currentTimeMillis();
+                    String sub;
+                    if (isGroup) {
+                        String typingName = "";
+                        for (String uid : Core.strList(openChat, "members")) {
+                            if (!uid.equals(api.uid()) && Core.isTyping(openChat, uid, now)) {
+                                typingName = memberName(openChat, uid);
+                                break;
+                            }
+                        }
+                        sub = typingName.isEmpty()
+                                ? Core.strList(openChat, "members").size() + " " + t("members")
+                                : typingName + " " + t("typing");
+                    } else if (Core.isTyping(openChat, otherUid, now)) {
+                        sub = t("typing");
+                    } else if (Core.isOnline(otherProfile, now)) {
+                        sub = "● " + t("online");
+                    } else if (otherProfile != null && Core.l(otherProfile, "lastSeen") > 0) {
+                        sub = t("last_seen") + " " + formatTime(Core.l(otherProfile, "lastSeen"));
+                    } else {
+                        sub = "";
+                    }
+                    chatSubtitleView.setText(sub);
+                });
+            } catch (Exception ignored) { }
+        });
+    }
+
+    private String memberName(Map<String, Object> chat, String uid) {
+        Object mt = chat == null ? null : chat.get("memberTitles");
+        if (mt instanceof Map) {
+            Object n = ((Map<?, ?>) mt).get(uid);
+            if (n != null && !String.valueOf(n).isEmpty()) return String.valueOf(n);
+        }
+        return uid;
+    }
+
+    /** Mark incoming messages read + chat readAt (unread badge / ticks). */
+    private void markOpenChatRead(String chatId, List<Map<String, Object>> rows) {
+        if (api == null || !api.signedIn()) return;
+        exec.execute(() -> {
+            int marked = 0;
+            for (Map<String, Object> msg : rows) {
+                String id = Core.s(msg, "_id");
+                if (Core.needsReadMark(msg, api.uid()) && !markedReadIds.contains(id)
+                        && marked < 50) {
+                    try {
+                        api.markMessageRead(chatId, msg);
+                        markedReadIds.add(id);
+                        marked++;
+                    } catch (Exception ignored) { }
+                }
+            }
+            try { api.setChatRead(chatId, System.currentTimeMillis()); }
+            catch (Exception ignored) { }
+            handler.post(() -> {
+                unreadCounts.put(chatId, 0);
+            });
+        });
     }
 
     private LinearLayout emojiRow() {
@@ -1243,6 +1762,7 @@ public class MainActivity extends Activity {
         if (text.length() > 4000) text = text.substring(0, 4000);
         final String ft = text;
         final String chatId = Core.s(openChat, "_id");
+        draftText = "";
         messageInput.setText("");
         final Map<String, Object>[] holder = new Map[1];
         exec.execute(() -> {
@@ -1275,8 +1795,11 @@ public class MainActivity extends Activity {
             return;
         }
         boolean isGroup = openChat != null && "group".equals(Core.s(openChat, "type"));
+        int maxW = (int) (getResources().getDisplayMetrics().widthPixels * 0.72);
         for (Map<String, Object> msg : messages) {
             boolean mine = api != null && api.uid().equals(Core.s(msg, "senderId"));
+            String type = Core.s(msg, "type");
+            if (type.isEmpty()) type = "text";
             LinearLayout wrap = new LinearLayout(this);
             wrap.setOrientation(LinearLayout.HORIZONTAL);
             wrap.setGravity(mine ? Gravity.END : Gravity.START);
@@ -1285,13 +1808,59 @@ public class MainActivity extends Activity {
             bubble.setBackground(rounded(mine ? col("mine") : col("surface"), 14));
             bubble.setPadding(dp(12), dp(8), dp(12), dp(6));
             if (isGroup && !mine) {
-                TextView sender = tv(Core.s(msg, "senderName"), 13, col("accent"), true);
-                bubble.addView(sender);
+                bubble.addView(tv(Core.s(msg, "senderName"), 13, col("accent"), true));
             }
-            TextView body = tv(Core.s(msg, "text"), 16, col("text"), false);
-            body.setMaxWidth((int) (getResources().getDisplayMetrics().widthPixels * 0.72));
-            bubble.addView(body);
-            TextView time = tv(formatTime(Core.l(msg, "createdAt")), 11, col("sub"), false);
+            if ("image".equals(type)) {
+                Bitmap bmp = decodeImageCached(msg);
+                if (bmp != null) {
+                    ImageView iv = new ImageView(this);
+                    iv.setImageBitmap(bmp);
+                    iv.setAdjustViewBounds(true);
+                    iv.setMaxWidth(maxW);
+                    iv.setContentDescription(t("photo"));
+                    iv.setOnClickListener(v -> showImageFull(bmp));
+                    bubble.addView(iv, lp(maxW, ViewGroup.LayoutParams.WRAP_CONTENT));
+                } else {
+                    bubble.addView(tv(t("preview_photo"), 16, col("text"), false));
+                }
+                String cap = Core.s(msg, "text");
+                if (!cap.isEmpty()) {
+                    TextView capV = tv(cap, 15, col("text"), false);
+                    capV.setMaxWidth(maxW);
+                    bubble.addView(capV);
+                }
+            } else if ("voice".equals(type)) {
+                long dur = Core.l(msg, "durationSec");
+                boolean playing = Core.s(msg, "_id").equals(playingMsgId);
+                Button play = btn((playing ? t("pause") : t("play"))
+                                + "  🎤 " + Core.formatDuration(dur),
+                        mine ? col("accent") : col("surface"),
+                        mine ? Color.WHITE : col("accent"));
+                play.setOnClickListener(v -> toggleVoicePlayback(msg));
+                bubble.addView(play);
+            } else if ("file".equals(type)) {
+                String name = Core.s(msg, "text");
+                long sizeKb = Math.max(1, Core.l(msg, "size") / 1024);
+                TextView fv = tv("📎 " + name + "\n" + sizeKb + " KB", 15, col("text"), false);
+                fv.setMaxWidth(maxW);
+                bubble.addView(fv);
+                Button save = ghostBtn(t("save"));
+                save.setOnClickListener(v -> saveFileMessage(msg));
+                bubble.addView(save, lpM(ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 0, 6, 0, 0));
+            } else {
+                TextView body = tv(Core.s(msg, "text"), 16, col("text"), false);
+                body.setMaxWidth(maxW);
+                bubble.addView(body);
+            }
+            String timeText = formatTime(Core.l(msg, "createdAt"));
+            if (mine) {
+                int tick = Core.tickState(msg, api == null ? "" : api.uid());
+                timeText += tick == 2 ? "  ✓✓" : "  ✓";
+            }
+            TextView time = tv(timeText, 11,
+                    mine && Core.tickState(msg, api == null ? "" : api.uid()) == 2
+                            ? Color.parseColor("#34B7F1") : col("sub"), false);
             time.setGravity(Gravity.END);
             bubble.addView(time);
             LinearLayout.LayoutParams bp = lp(ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1302,6 +1871,787 @@ public class MainActivity extends Activity {
         }
         if (messagesScroll != null)
             messagesScroll.post(() -> messagesScroll.fullScroll(View.FOCUS_DOWN));
+    }
+
+    private Bitmap decodeImageCached(Map<String, Object> msg) {
+        String id = Core.s(msg, "_id");
+        Bitmap cached = imageCache.get(id);
+        if (cached != null) return cached;
+        try {
+            byte[] bytes = Base64.decode(Core.s(msg, "data"), Base64.DEFAULT);
+            Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+            if (bmp != null && imageCache.size() < 40) imageCache.put(id, bmp);
+            return bmp;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void showImageFull(Bitmap bmp) {
+        ImageView iv = new ImageView(this);
+        iv.setImageBitmap(bmp);
+        iv.setAdjustViewBounds(true);
+        new AlertDialog.Builder(this).setView(iv)
+                .setPositiveButton(t("back"), null).show();
+    }
+
+    // ---------------- v2: attach photo / file ----------------
+    private void showAttachDialog() {
+        new AlertDialog.Builder(this)
+                .setTitle(t("attach"))
+                .setItems(new String[]{t("send_photo"), t("send_file")}, (d, which) -> {
+                    Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType(which == 0 ? "image/*" : "*/*");
+                    startActivityForResult(i, which == 0 ? REQ_IMAGE : REQ_FILE);
+                })
+                .setNegativeButton(t("cancel"), null)
+                .show();
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        if (openChat == null) return;
+        Uri uri = data.getData();
+        if (requestCode == REQ_IMAGE) sendPhoto(uri);
+        else if (requestCode == REQ_FILE) sendFile(uri);
+    }
+
+    private byte[] readAll(InputStream in, int cap) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) > 0) {
+            out.write(buf, 0, n);
+            if (out.size() > cap) return null;
+        }
+        return out.toByteArray();
+    }
+
+    private void sendPhoto(Uri uri) {
+        final String chatId = Core.s(openChat, "_id");
+        toast(t("loading"));
+        exec.execute(() -> {
+            try {
+                Bitmap bmp;
+                try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    bmp = BitmapFactory.decodeStream(in);
+                }
+                if (bmp == null) throw new FirebaseApi.ApiException("err_media", 400);
+                int maxDim = 1024;
+                int w = bmp.getWidth(), h = bmp.getHeight();
+                if (Math.max(w, h) > maxDim) {
+                    float scale = (float) maxDim / Math.max(w, h);
+                    bmp = Bitmap.createScaledBitmap(bmp,
+                            Math.max(1, Math.round(w * scale)),
+                            Math.max(1, Math.round(h * scale)), true);
+                }
+                byte[] jpeg = null;
+                for (int q = 80; q >= 30; q -= 10) {
+                    ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                    bmp.compress(Bitmap.CompressFormat.JPEG, q, bos);
+                    jpeg = bos.toByteArray();
+                    if (jpeg.length <= 450000) break;
+                }
+                if (jpeg == null || jpeg.length > Core.MAX_MEDIA_RAW)
+                    throw new FirebaseApi.ApiException("err_too_big", 400);
+                String b64 = Base64.encodeToString(jpeg, Base64.NO_WRAP);
+                Map<String, Object> saved = api.sendMediaMessage(chatId, myName(), "image",
+                        "", b64, "image/jpeg", 0, t("preview_photo"));
+                handler.post(() -> { messages.add(saved); renderMessages(); loadMessages(true); });
+            } catch (FirebaseApi.ApiException e) {
+                handler.post(() -> showError(e.key));
+            } catch (Exception e) {
+                handler.post(() -> showError("err_media"));
+            }
+        });
+    }
+
+    private String displayName(Uri uri) {
+        try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0 && c.getString(idx) != null) return c.getString(idx);
+            }
+        } catch (Exception ignored) { }
+        String seg = uri.getLastPathSegment();
+        return seg == null || seg.isEmpty() ? "file" : seg;
+    }
+
+    private void sendFile(Uri uri) {
+        final String chatId = Core.s(openChat, "_id");
+        toast(t("loading"));
+        exec.execute(() -> {
+            try {
+                byte[] bytes;
+                try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    bytes = readAll(in, Core.MAX_MEDIA_RAW);
+                }
+                if (bytes == null) throw new FirebaseApi.ApiException("err_too_big", 400);
+                if (bytes.length == 0) throw new FirebaseApi.ApiException("err_media", 400);
+                String name = displayName(uri);
+                if (name.length() > 200) name = name.substring(0, 200);
+                String mime = getContentResolver().getType(uri);
+                String b64 = Base64.encodeToString(bytes, Base64.NO_WRAP);
+                Map<String, Object> saved = api.sendMediaMessage(chatId, myName(), "file",
+                        name, b64, mime == null ? "application/octet-stream" : mime, 0,
+                        t("preview_file") + " " + name);
+                handler.post(() -> { messages.add(saved); renderMessages(); loadMessages(true); });
+            } catch (FirebaseApi.ApiException e) {
+                handler.post(() -> showError(e.key));
+            } catch (Exception e) {
+                handler.post(() -> showError("err_media"));
+            }
+        });
+    }
+
+    private void saveFileMessage(Map<String, Object> msg) {
+        exec.execute(() -> {
+            try {
+                byte[] bytes = Base64.decode(Core.s(msg, "data"), Base64.DEFAULT);
+                String name = Core.s(msg, "text");
+                if (name.isEmpty()) name = "haand-file";
+                name = name.replaceAll("[/\\\\]", "_");
+                if (Build.VERSION.SDK_INT >= 29) {
+                    android.content.ContentValues cv = new android.content.ContentValues();
+                    cv.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                    String mime = Core.s(msg, "mime");
+                    if (!mime.isEmpty()) cv.put(MediaStore.Downloads.MIME_TYPE, mime);
+                    Uri out = getContentResolver().insert(
+                            MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                    if (out == null) throw new Exception("no uri");
+                    try (java.io.OutputStream os = getContentResolver().openOutputStream(out)) {
+                        os.write(bytes);
+                    }
+                } else {
+                    File dir = getExternalFilesDir(null);
+                    try (FileOutputStream fos = new FileOutputStream(new File(dir, name))) {
+                        fos.write(bytes);
+                    }
+                }
+                handler.post(() -> toast(t("saved")));
+            } catch (Exception e) {
+                handler.post(() -> showError("err_media"));
+            }
+        });
+    }
+
+    // ---------------- v2: voice messages ----------------
+    private void startRecording() {
+        withPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, () -> {
+            try {
+                recordFile = new File(getCacheDir(), "voice-" + System.currentTimeMillis() + ".m4a");
+                recorder = new MediaRecorder();
+                recorder.setAudioSource(MediaRecorder.AudioSource.MIC);
+                recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+                recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+                recorder.setAudioEncodingBitRate(24000);
+                recorder.setAudioSamplingRate(16000);
+                recorder.setAudioChannels(1);
+                recorder.setMaxDuration(Core.MAX_VOICE_SEC * 1000);
+                recorder.setOutputFile(recordFile.getAbsolutePath());
+                recorder.setOnInfoListener((mr, what, extra) -> {
+                    if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED)
+                        handler.post(() -> stopRecording(true));
+                });
+                recorder.prepare();
+                recorder.start();
+                recording = true;
+                recordStartedAt = System.currentTimeMillis();
+                toast(t("recording"));
+                render();
+            } catch (Exception e) {
+                recording = false;
+                toast(t("err_mic_perm"));
+            }
+        });
+    }
+
+    private void stopRecording(boolean send) {
+        if (!recording) return;
+        recording = false;
+        long durSec = Math.max(1, (System.currentTimeMillis() - recordStartedAt) / 1000);
+        try {
+            if (recorder != null) { recorder.stop(); }
+        } catch (Exception ignored) {
+            send = false; // too short / failed: do not send a broken file
+        }
+        try {
+            if (recorder != null) { recorder.release(); recorder = null; }
+        } catch (Exception ignored) { }
+        if ("chat".equals(screen)) render();
+        if (!send || recordFile == null || !recordFile.exists() || openChat == null) return;
+        final String chatId = Core.s(openChat, "_id");
+        final File file = recordFile;
+        exec.execute(() -> {
+            try {
+                byte[] bytes;
+                try (InputStream in = new FileInputStream(file)) {
+                    bytes = readAll(in, Core.MAX_MEDIA_RAW);
+                }
+                if (bytes == null) throw new FirebaseApi.ApiException("err_too_big", 400);
+                if (bytes.length == 0) throw new FirebaseApi.ApiException("err_media", 400);
+                String b64 = Base64.encodeToString(bytes, Base64.NO_WRAP);
+                Map<String, Object> saved = api.sendMediaMessage(chatId, myName(), "voice",
+                        "", b64, "audio/mp4", durSec, t("preview_voice"));
+                handler.post(() -> { messages.add(saved); renderMessages(); loadMessages(true); });
+            } catch (FirebaseApi.ApiException e) {
+                handler.post(() -> showError(e.key));
+            } catch (Exception e) {
+                handler.post(() -> showError("err_media"));
+            }
+        });
+    }
+
+    private void toggleVoicePlayback(Map<String, Object> msg) {
+        String id = Core.s(msg, "_id");
+        if (id.equals(playingMsgId) && player != null) {
+            if (player.isPlaying()) player.pause();
+            else player.start();
+            renderMessages();
+            return;
+        }
+        releasePlayer();
+        try {
+            byte[] bytes = Base64.decode(Core.s(msg, "data"), Base64.DEFAULT);
+            File f = new File(getCacheDir(), "play-" + id + ".m4a");
+            try (FileOutputStream fos = new FileOutputStream(f)) { fos.write(bytes); }
+            player = new MediaPlayer();
+            player.setDataSource(f.getAbsolutePath());
+            player.setOnCompletionListener(mp -> {
+                playingMsgId = "";
+                releasePlayer();
+                if ("chat".equals(screen)) renderMessages();
+            });
+            player.prepare();
+            player.start();
+            playingMsgId = id;
+            renderMessages();
+        } catch (Exception e) {
+            playingMsgId = "";
+            toast(t("err_media"));
+        }
+    }
+
+    private void releasePlayer() {
+        try {
+            if (player != null) { player.stop(); player.release(); }
+        } catch (Exception ignored) { }
+        player = null;
+    }
+
+    // ---------------- v2: calls ----------------
+    private void checkIncomingCalls() {
+        if (api == null || !api.signedIn()) return;
+        exec.execute(() -> {
+            try {
+                List<Map<String, Object>> ringing = api.listIncomingCalls();
+                if (!ringing.isEmpty()) {
+                    Map<String, Object> call = ringing.get(0);
+                    handler.post(() -> {
+                        if (activeCall == null && incomingCall == null)
+                            showIncomingCall(call);
+                    });
+                }
+            } catch (Exception ignored) { }
+        });
+    }
+
+    private void showIncomingCall(Map<String, Object> call) {
+        incomingCall = call;
+        screen = "incoming";
+        render();
+        startRinging();
+        // Auto-expire the ringing screen if the caller gives up.
+        handler.postDelayed(() -> {
+            if (incomingCall != null
+                    && Core.s(incomingCall, "_id").equals(Core.s(call, "_id"))
+                    && Core.callTimedOut(call, System.currentTimeMillis())) {
+                stopRinging();
+                incomingCall = null;
+                screen = "main"; tab = "calls"; render(); loadCallLog(true);
+            }
+        }, Core.CALL_RING_TIMEOUT_MS + 2000);
+    }
+
+    private void startRinging() {
+        try {
+            Uri uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
+            ringtone = RingtoneManager.getRingtone(this, uri);
+            if (ringtone != null) ringtone.play();
+        } catch (Exception ignored) { }
+        try {
+            vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+            if (vibrator != null) vibrator.vibrate(new long[]{0, 600, 400, 600, 400, 600}, 0);
+        } catch (Exception ignored) { }
+    }
+
+    private void stopRinging() {
+        try { if (ringtone != null && ringtone.isPlaying()) ringtone.stop(); }
+        catch (Exception ignored) { }
+        ringtone = null;
+        try { if (vibrator != null) vibrator.cancel(); } catch (Exception ignored) { }
+    }
+
+    private View incomingCallView() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setGravity(Gravity.CENTER);
+        root.setBackgroundColor(Color.parseColor("#075E54"));
+        root.setPadding(dp(24), dp(24), dp(24), dp(24));
+        String name = incomingCall == null ? "" : Core.s(incomingCall, "callerName");
+        boolean video = incomingCall != null && "video".equals(Core.s(incomingCall, "type"));
+        root.addView(avatar(name, 110));
+        TextView nameV = tv(name, 26, Color.WHITE, true);
+        nameV.setGravity(Gravity.CENTER);
+        nameV.setPadding(0, dp(18), 0, dp(6));
+        root.addView(nameV);
+        TextView typeV = tv((video ? "🎥 " : "📞 ")
+                + t(video ? "incoming_video" : "incoming_voice"), 17,
+                Color.parseColor("#CFE8E2"), false);
+        typeV.setGravity(Gravity.CENTER);
+        root.addView(typeV);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER);
+        row.setPadding(0, dp(48), 0, 0);
+        Button reject = btn("✕  " + t("reject"), Color.parseColor("#D32F2F"), Color.WHITE);
+        reject.setOnClickListener(v -> rejectIncomingCall());
+        Button accept = btn("📞  " + t("accept"), col("accent2"), Color.WHITE);
+        accept.setOnClickListener(v -> acceptIncomingCall());
+        LinearLayout.LayoutParams rp = lp(0, dp(60)); rp.weight = 1;
+        rp.setMargins(dp(8), 0, dp(8), 0);
+        LinearLayout.LayoutParams ap = lp(0, dp(60)); ap.weight = 1;
+        ap.setMargins(dp(8), 0, dp(8), 0);
+        row.addView(reject, rp);
+        row.addView(accept, ap);
+        root.addView(row, lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        return root;
+    }
+
+    private void rejectIncomingCall() {
+        stopRinging();
+        Map<String, Object> call = incomingCall;
+        incomingCall = null;
+        screen = "main"; tab = "calls"; render();
+        if (call != null) {
+            String callId = Core.s(call, "_id");
+            exec.execute(() -> {
+                try { api.setCallStatus(callId, Core.CALL_REJECTED, 0); }
+                catch (Exception ignored) { }
+                handler.post(() -> loadCallLog(true));
+            });
+        }
+    }
+
+    private void acceptIncomingCall() {
+        Map<String, Object> call = incomingCall;
+        if (call == null) return;
+        boolean video = "video".equals(Core.s(call, "type"));
+        String[] perms = video
+                ? new String[]{Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA}
+                : new String[]{Manifest.permission.RECORD_AUDIO};
+        withPermissions(perms, () -> {
+            stopRinging();
+            incomingCall = null;
+            beginCall(call, false, video);
+        });
+    }
+
+    private void startCall(String otherUid, String otherName, boolean video) {
+        if (api == null || !api.signedIn() || otherUid == null || otherUid.isEmpty()) return;
+        if (activeCall != null) { toast(t("err_call_busy")); return; }
+        String[] perms = video
+                ? new String[]{Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA}
+                : new String[]{Manifest.permission.RECORD_AUDIO};
+        withPermissions(perms, () -> {
+            toast(t("calling"));
+            exec.execute(() -> {
+                try {
+                    Map<String, Object> call =
+                            api.createCall(otherUid, otherName, myName(), video ? "video" : "voice");
+                    handler.post(() -> beginCall(call, true, video));
+                } catch (FirebaseApi.ApiException e) {
+                    handler.post(() -> showError(e.key));
+                }
+            });
+        });
+    }
+
+    /** Enter the call screen (caller or callee) and start WebRTC + signaling poll. */
+    private void beginCall(Map<String, Object> call, boolean asCaller, boolean video) {
+        activeCall = call;
+        iAmCaller = asCaller;
+        callVideo = video;
+        callConnected = false;
+        callMuted = false;
+        callCameraOff = false;
+        callSpeaker = video;
+        answerApplied = false;
+        calleeStarted = false;
+        callEnding = false;
+        seenIceIds.clear();
+        callRingStartedAt = System.currentTimeMillis();
+        callConnectedAt = 0;
+        screen = "call";
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        if (am != null) {
+            am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            am.setSpeakerphoneOn(callSpeaker);
+        }
+        render();
+        startCallPolling();
+        startCallTimer();
+    }
+
+    private View callView() {
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#0B141A"));
+        callWebView = new WebView(this);
+        callWebView.getSettings().setJavaScriptEnabled(true);
+        callWebView.getSettings().setDomStorageEnabled(true);
+        callWebView.getSettings().setMediaPlaybackRequiresUserGesture(false);
+        callWebView.addJavascriptInterface(new CallBridge(), "AndroidBridge");
+        callWebView.setWebChromeClient(new WebChromeClient() {
+            @Override public void onPermissionRequest(final PermissionRequest request) {
+                handler.post(() -> {
+                    // Grant only what the user already granted the app itself.
+                    List<String> grant = new ArrayList<>();
+                    for (String res : request.getResources()) {
+                        if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)
+                                && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                                        == PackageManager.PERMISSION_GRANTED) {
+                            grant.add(res);
+                        }
+                        if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)
+                                && checkSelfPermission(Manifest.permission.CAMERA)
+                                        == PackageManager.PERMISSION_GRANTED) {
+                            grant.add(res);
+                        }
+                    }
+                    if (grant.isEmpty()) request.deny();
+                    else request.grant(grant.toArray(new String[0]));
+                });
+            }
+        });
+        callWebView.setWebViewClient(new WebViewClient() {
+            @Override public void onPageFinished(WebView view, String url) {
+                if (activeCall == null) return;
+                if (iAmCaller) {
+                    view.evaluateJavascript("startCaller(" + callVideo + ")", null);
+                } else {
+                    maybeStartCallee();
+                }
+            }
+        });
+        root.addView(callWebView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // Top overlay: name + status + timer
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.VERTICAL);
+        top.setGravity(Gravity.CENTER);
+        top.setPadding(dp(16), dp(28), dp(16), dp(8));
+        String name = activeCall == null ? ""
+                : Core.otherCallName(activeCall, api == null ? "" : api.uid());
+        TextView nameV = tv(name, 24, Color.WHITE, true);
+        nameV.setGravity(Gravity.CENTER);
+        nameV.setShadowLayer(6, 0, 2, Color.BLACK);
+        top.addView(nameV);
+        callStatusView = tv(t(iAmCaller ? "calling" : "connecting"), 16,
+                Color.parseColor("#CFE8E2"), false);
+        callStatusView.setGravity(Gravity.CENTER);
+        callStatusView.setShadowLayer(6, 0, 2, Color.BLACK);
+        top.addView(callStatusView);
+        callTimerView = tv("", 15, Color.WHITE, false);
+        callTimerView.setGravity(Gravity.CENTER);
+        callTimerView.setShadowLayer(6, 0, 2, Color.BLACK);
+        top.addView(callTimerView);
+        FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        topLp.gravity = Gravity.TOP;
+        root.addView(top, topLp);
+        // Bottom controls
+        LinearLayout controls = new LinearLayout(this);
+        controls.setOrientation(LinearLayout.HORIZONTAL);
+        controls.setGravity(Gravity.CENTER);
+        controls.setPadding(dp(12), dp(12), dp(12), dp(28));
+        muteBtn = btn("🎤", Color.parseColor("#1F2C34"), Color.WHITE);
+        muteBtn.setContentDescription(t("mute"));
+        muteBtn.setOnClickListener(v -> {
+            callMuted = !callMuted;
+            if (callWebView != null)
+                callWebView.evaluateJavascript("toggleMute()", null);
+            muteBtn.setText(callMuted ? "🔇" : "🎤");
+            muteBtn.setContentDescription(t(callMuted ? "unmute" : "mute"));
+        });
+        controls.addView(muteBtn, lp(dp(62), dp(62)));
+        if (callVideo) {
+            cameraBtn = btn("🎥", Color.parseColor("#1F2C34"), Color.WHITE);
+            cameraBtn.setContentDescription(t("camera_off"));
+            cameraBtn.setOnClickListener(v -> {
+                callCameraOff = !callCameraOff;
+                if (callWebView != null)
+                    callWebView.evaluateJavascript("toggleCamera()", null);
+                cameraBtn.setText(callCameraOff ? "🚫" : "🎥");
+                cameraBtn.setContentDescription(t(callCameraOff ? "camera_on" : "camera_off"));
+            });
+            LinearLayout.LayoutParams cp = lp(dp(62), dp(62));
+            cp.setMargins(dp(12), 0, 0, 0);
+            controls.addView(cameraBtn, cp);
+        }
+        speakerBtn = btn("🔊", callSpeaker ? col("accent") : Color.parseColor("#1F2C34"),
+                Color.WHITE);
+        speakerBtn.setContentDescription(t("speaker"));
+        speakerBtn.setOnClickListener(v -> {
+            callSpeaker = !callSpeaker;
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) am.setSpeakerphoneOn(callSpeaker);
+            speakerBtn.setBackground(rounded(
+                    callSpeaker ? col("accent") : Color.parseColor("#1F2C34"), 24));
+        });
+        LinearLayout.LayoutParams spp = lp(dp(62), dp(62));
+        spp.setMargins(dp(12), 0, 0, 0);
+        controls.addView(speakerBtn, spp);
+        Button end = btn("📞", Color.parseColor("#D32F2F"), Color.WHITE);
+        end.setContentDescription(t("end_call"));
+        end.setOnClickListener(v -> endCall(Core.CALL_ENDED, true));
+        LinearLayout.LayoutParams ep = lp(dp(72), dp(62));
+        ep.setMargins(dp(16), 0, 0, 0);
+        controls.addView(end, ep);
+        FrameLayout.LayoutParams ctlLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ctlLp.gravity = Gravity.BOTTOM;
+        root.addView(controls, ctlLp);
+        // Load the WebRTC page (asset, https base = secure context for getUserMedia).
+        try {
+            String html;
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(
+                    getAssets().open("call.html"), StandardCharsets.UTF_8))) {
+                StringBuilder b = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null) b.append(line).append('\n');
+                html = b.toString();
+            }
+            callWebView.loadDataWithBaseURL("https://localhost/", html,
+                    "text/html", "UTF-8", null);
+        } catch (Exception e) {
+            toast(t("err_call_failed"));
+        }
+        return root;
+    }
+
+    private void maybeStartCallee() {
+        if (activeCall == null || iAmCaller || calleeStarted || callWebView == null) return;
+        String offer = Core.s(activeCall, "offer");
+        if (offer.isEmpty()) return; // signaling poll retries when offer arrives
+        calleeStarted = true;
+        String b64 = Base64.encodeToString(offer.getBytes(StandardCharsets.UTF_8),
+                Base64.NO_WRAP);
+        callWebView.evaluateJavascript(
+                "startCallee(" + callVideo + ",'" + b64 + "')", null);
+    }
+
+    /** JS -> Android bridge. Payloads are base64(JSON) to avoid escaping issues. */
+    private class CallBridge {
+        private String decode(String b64) {
+            try {
+                return new String(Base64.decode(b64, Base64.DEFAULT), StandardCharsets.UTF_8);
+            } catch (Exception e) { return ""; }
+        }
+        @JavascriptInterface public void onOffer(String b64) {
+            String offer = decode(b64);
+            if (activeCall == null || !Core.isValidSdp(offer, "offer")) return;
+            String callId = Core.s(activeCall, "_id");
+            exec.execute(() -> {
+                try { api.setCallOffer(callId, offer); } catch (Exception ignored) { }
+            });
+        }
+        @JavascriptInterface public void onAnswer(String b64) {
+            String answer = decode(b64);
+            if (activeCall == null || !Core.isValidSdp(answer, "answer")) return;
+            String callId = Core.s(activeCall, "_id");
+            exec.execute(() -> {
+                try { api.setCallAnswer(callId, answer); } catch (Exception ignored) { }
+            });
+        }
+        @JavascriptInterface public void onIce(String b64) {
+            String ice = decode(b64);
+            if (activeCall == null || !Core.isValidIce(ice)) return;
+            String callId = Core.s(activeCall, "_id");
+            exec.execute(() -> {
+                try { api.addIce(callId, ice); } catch (Exception ignored) { }
+            });
+        }
+        @JavascriptInterface public void onState(String state) {
+            handler.post(() -> {
+                if (activeCall == null) return;
+                if ("connected".equals(state) || "track".equals(state)
+                        || "ice:connected".equals(state) || "ice:completed".equals(state)) {
+                    if (!callConnected) {
+                        callConnected = true;
+                        callConnectedAt = System.currentTimeMillis();
+                    }
+                    if (callStatusView != null) callStatusView.setText(t("connected"));
+                } else if ("disconnected".equals(state) || "ice:disconnected".equals(state)) {
+                    if (callStatusView != null) callStatusView.setText(t("connecting"));
+                }
+            });
+        }
+        @JavascriptInterface public void onError(String message) {
+            handler.post(() -> {
+                if (activeCall == null || callEnding) return;
+                toast(t("err_call_failed"));
+                endCall(Core.CALL_ENDED, true);
+            });
+        }
+    }
+
+    private void startCallPolling() {
+        stopCallPolling();
+        callPoller = new Runnable() {
+            @Override public void run() {
+                pollCallSignaling();
+                if (activeCall != null) handler.postDelayed(this, 2000);
+            }
+        };
+        handler.postDelayed(callPoller, 1200);
+    }
+
+    private void stopCallPolling() {
+        if (callPoller != null) handler.removeCallbacks(callPoller);
+        if (callTimerTick != null) handler.removeCallbacks(callTimerTick);
+    }
+
+    private void pollCallSignaling() {
+        if (activeCall == null || api == null) return;
+        final String callId = Core.s(activeCall, "_id");
+        // Ring timeout (caller side marks missed).
+        if (iAmCaller && !callConnected
+                && System.currentTimeMillis() - callRingStartedAt > Core.CALL_RING_TIMEOUT_MS
+                && Core.CALL_RINGING.equals(Core.s(activeCall, "status"))) {
+            toast(t("call_missed"));
+            endCall(Core.CALL_MISSED, true);
+            return;
+        }
+        exec.execute(() -> {
+            try {
+                Map<String, Object> call = api.getCall(callId);
+                List<Map<String, Object>> ice = api.listIce(callId);
+                handler.post(() -> {
+                    if (activeCall == null || !callId.equals(Core.s(activeCall, "_id"))) return;
+                    if (call != null) {
+                        activeCall = call;
+                        String status = Core.s(call, "status");
+                        if (Core.CALL_REJECTED.equals(status)) {
+                            toast(t("call_rejected"));
+                            finishCallUi();
+                            return;
+                        }
+                        if (Core.CALL_ENDED.equals(status) || Core.CALL_MISSED.equals(status)) {
+                            if (!callEnding) toast(t("call_ended"));
+                            finishCallUi();
+                            return;
+                        }
+                        if (iAmCaller && !answerApplied) {
+                            String answer = Core.s(call, "answer");
+                            if (!answer.isEmpty() && Core.isValidSdp(answer, "answer")
+                                    && callWebView != null) {
+                                answerApplied = true;
+                                String b64 = Base64.encodeToString(
+                                        answer.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+                                callWebView.evaluateJavascript("setAnswer('" + b64 + "')", null);
+                                if (callStatusView != null)
+                                    callStatusView.setText(t("connecting"));
+                            }
+                        }
+                        if (!iAmCaller) maybeStartCallee();
+                    }
+                    if (callWebView != null) {
+                        for (Map<String, Object> row : ice) {
+                            String id = Core.s(row, "_id");
+                            if (seenIceIds.contains(id)) continue;
+                            seenIceIds.add(id);
+                            if (api.uid().equals(Core.s(row, "from"))) continue;
+                            String cand = Core.s(row, "candidate");
+                            if (!Core.isValidIce(cand)) continue;
+                            String b64 = Base64.encodeToString(
+                                    cand.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+                            callWebView.evaluateJavascript("addIce('" + b64 + "')", null);
+                        }
+                    }
+                });
+            } catch (Exception ignored) { }
+        });
+    }
+
+    private void startCallTimer() {
+        if (callTimerTick != null) handler.removeCallbacks(callTimerTick);
+        callTimerTick = new Runnable() {
+            @Override public void run() {
+                if (activeCall == null) return;
+                if (callConnected && callTimerView != null) {
+                    long sec = (System.currentTimeMillis() - callConnectedAt) / 1000;
+                    callTimerView.setText(Core.formatDuration(sec));
+                }
+                handler.postDelayed(this, 1000);
+            }
+        };
+        handler.postDelayed(callTimerTick, 1000);
+    }
+
+    private long callDurationSec() {
+        return callConnectedAt > 0
+                ? Math.max(0, (System.currentTimeMillis() - callConnectedAt) / 1000) : 0;
+    }
+
+    /** End the call locally + in Firestore (status ended/missed), then leave call UI. */
+    private void endCall(String status, boolean writeStatus) {
+        if (activeCall == null) { finishCallUi(); return; }
+        callEnding = true;
+        String callId = Core.s(activeCall, "_id");
+        long dur = callDurationSec();
+        // If never connected and caller hangs up while ringing, it is a missed call
+        // for the callee unless the caller already chose missed explicitly.
+        final String finalStatus = (Core.CALL_ENDED.equals(status) && !callConnected
+                && iAmCaller && Core.CALL_RINGING.equals(Core.s(activeCall, "status")))
+                ? Core.CALL_MISSED : status;
+        if (writeStatus) {
+            exec.execute(() -> {
+                try { api.setCallStatus(callId, finalStatus, dur); }
+                catch (Exception ignored) { }
+            });
+        }
+        finishCallUi();
+    }
+
+    private void finishCallUi() {
+        stopCallPolling();
+        stopRinging();
+        if (callWebView != null) {
+            try {
+                callWebView.evaluateJavascript("hangupLocal()", null);
+                callWebView.destroy();
+            } catch (Exception ignored) { }
+            callWebView = null;
+        }
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        if (am != null) {
+            am.setSpeakerphoneOn(false);
+            am.setMode(AudioManager.MODE_NORMAL);
+        }
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        activeCall = null;
+        incomingCall = null;
+        callConnected = false;
+        callEnding = false;
+        screen = "main";
+        tab = "calls";
+        render();
+        loadCallLog(true);
+        loadChats(true);
     }
 
     private String formatTime(long millis) {
