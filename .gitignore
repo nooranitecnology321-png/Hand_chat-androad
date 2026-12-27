@@ -1,0 +1,8 @@
+build/
+keystore/
+toolchain/
+*.apk
+*.jks
+.pass
+local.properties
+google-services.json

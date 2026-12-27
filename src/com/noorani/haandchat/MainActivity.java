@@ -1,0 +1,1318 @@
+package com.noorani.haandchat;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * HAAND CHAT v1.0 — original WhatsApp-style chat UI (not a copy of WhatsApp assets).
+ * Real online chat through the user's own Firebase project (Auth + Firestore REST).
+ * No fake users, messages or statuses: every list comes from Firestore, and empty
+ * states say so. Voice/video calls are honestly labelled as a later version;
+ * the Calls tab sends a real call-request message instead.
+ */
+public class MainActivity extends Activity {
+    private SharedPreferences prefs;
+    private String lang = L.PS;
+    private boolean dark = false;
+    private Core.Config cfg;
+    private FirebaseApi api;
+
+    private String screen = "setup";   // setup | auth | guide | main | chat | newchat | newgroup
+    private String guideReturn = "setup";
+    private String tab = "chats";      // chats | status | calls | profile
+    private boolean authSignup = false;
+    private String searchQuery = "";
+
+    private List<Map<String, Object>> chats = new ArrayList<>();
+    private List<Map<String, Object>> statuses = new ArrayList<>();
+    private List<Map<String, Object>> messages = new ArrayList<>();
+    private Map<String, Object> myProfile;
+    private Map<String, Object> openChat;
+    private boolean chatsLoaded = false, statusLoaded = false;
+    private boolean busyChats = false, busyStatus = false, busyMessages = false;
+
+    private LinearLayout chatsListBox, statusListBox, messagesBox, callsListBox;
+    private ScrollView messagesScroll;
+    private EditText messageInput;
+    private boolean emojiOpen = false;
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ExecutorService exec = Executors.newCachedThreadPool();
+    private Runnable poller;
+
+    // ---------------- lifecycle ----------------
+    @Override protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        prefs = getSharedPreferences("haandchat", MODE_PRIVATE);
+        lang = prefs.getString("lang", L.PS);
+        dark = prefs.getBoolean("dark", false);
+        loadConfig();
+        ensureApi();
+        if (cfg == null || !cfg.isUsable()) screen = "setup";
+        else if (api == null || !api.signedIn()) screen = "auth";
+        else screen = "main";
+        render();
+        if ("main".equals(screen)) { loadChats(false); loadMyProfile(); }
+    }
+
+    @Override protected void onDestroy() {
+        stopPolling();
+        exec.shutdownNow();
+        super.onDestroy();
+    }
+
+    @Override public void onBackPressed() {
+        if ("chat".equals(screen) || "newchat".equals(screen) || "newgroup".equals(screen)) {
+            screen = "main"; tab = "chats"; render(); loadChats(true);
+        } else if ("guide".equals(screen)) {
+            screen = guideReturn; render();
+        } else if ("setup".equals(screen) && cfg != null && cfg.isUsable()) {
+            screen = (api != null && api.signedIn()) ? "main" : "auth"; render();
+        } else {
+            super.onBackPressed();
+        }
+    }
+
+    // ---------------- prefs / config / session ----------------
+    private void loadConfig() {
+        String json = prefs.getString("cfg_json", "");
+        if (json == null || json.isEmpty()) { cfg = null; return; }
+        try { cfg = Core.Config.fromMap(Json.asMap(Json.parse(json))); }
+        catch (Exception e) { cfg = null; }
+        if (cfg != null && !cfg.isUsable()) cfg = null;
+    }
+
+    private void ensureApi() {
+        if (cfg == null || !cfg.isUsable()) { api = null; return; }
+        api = new FirebaseApi(cfg);
+        api.setSession(prefs.getString("idToken", ""), prefs.getString("refreshToken", ""),
+                prefs.getString("uid", ""), prefs.getString("email", ""));
+        api.setTokenListener((idToken, refreshToken, uid, email) ->
+                prefs.edit().putString("idToken", idToken)
+                        .putString("refreshToken", refreshToken)
+                        .putString("uid", uid).putString("email", email).apply());
+    }
+
+    private void clearSession() {
+        prefs.edit().remove("idToken").remove("refreshToken")
+                .remove("uid").remove("email").apply();
+        chats.clear(); statuses.clear(); messages.clear();
+        myProfile = null; openChat = null;
+        chatsLoaded = false; statusLoaded = false;
+        ensureApi();
+    }
+
+    private String myName() {
+        if (myProfile != null && !Core.s(myProfile, "name").isEmpty())
+            return Core.s(myProfile, "name");
+        String n = prefs.getString("myName", "");
+        if (n != null && !n.isEmpty()) return n;
+        String e = api == null ? "" : api.email();
+        int at = e.indexOf('@');
+        return at > 0 ? e.substring(0, at) : e;
+    }
+
+    private String t(String key) { return L.t(lang, key); }
+
+    // ---------------- theme ----------------
+    private int col(String name) {
+        if (!dark) {
+            switch (name) {
+                case "bg": return Color.parseColor("#ECE5DD");
+                case "surface": return Color.WHITE;
+                case "header": return Color.parseColor("#075E54");
+                case "accent": return Color.parseColor("#128C7E");
+                case "accent2": return Color.parseColor("#25D366");
+                case "mine": return Color.parseColor("#DCF8C6");
+                case "text": return Color.parseColor("#111B21");
+                case "sub": return Color.parseColor("#667781");
+                case "border": return Color.parseColor("#D9D9D9");
+                case "input": return Color.WHITE;
+            }
+        } else {
+            switch (name) {
+                case "bg": return Color.parseColor("#0B141A");
+                case "surface": return Color.parseColor("#1F2C34");
+                case "header": return Color.parseColor("#1F2C34");
+                case "accent": return Color.parseColor("#00A884");
+                case "accent2": return Color.parseColor("#25D366");
+                case "mine": return Color.parseColor("#005C4B");
+                case "text": return Color.parseColor("#E9EDEF");
+                case "sub": return Color.parseColor("#8696A0");
+                case "border": return Color.parseColor("#2A3942");
+                case "input": return Color.parseColor("#2A3942");
+            }
+        }
+        return Color.BLACK;
+    }
+
+    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+
+    private GradientDrawable rounded(int fill, int radiusDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(fill);
+        d.setCornerRadius(dp(radiusDp));
+        return d;
+    }
+
+    private LinearLayout.LayoutParams lp(int w, int h) {
+        return new LinearLayout.LayoutParams(w, h);
+    }
+    private LinearLayout.LayoutParams lpM(int w, int h, int l, int t, int r, int b) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(w, h);
+        p.setMargins(dp(l), dp(t), dp(r), dp(b));
+        return p;
+    }
+
+    private TextView tv(String text, int sizeSp, int color, boolean bold) {
+        TextView v = new TextView(this);
+        v.setText(text);
+        v.setTextSize(sizeSp);
+        v.setTextColor(color);
+        if (bold) v.setTypeface(Typeface.DEFAULT_BOLD);
+        return v;
+    }
+
+    private Button btn(String text, int fill, int fg) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextColor(fg);
+        b.setTextSize(15);
+        b.setAllCaps(false);
+        b.setBackground(rounded(fill, 24));
+        b.setPadding(dp(16), dp(10), dp(16), dp(10));
+        return b;
+    }
+
+    private Button primaryBtn(String text) { return btn(text, col("accent"), Color.WHITE); }
+    private Button ghostBtn(String text) { return btn(text, col("surface"), col("accent")); }
+
+    private EditText input(String hint, boolean multiline, boolean password, boolean email) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setHintTextColor(col("sub"));
+        e.setTextColor(col("text"));
+        e.setTextSize(16);
+        e.setBackground(rounded(col("input"), 24));
+        e.setPadding(dp(16), dp(12), dp(16), dp(12));
+        int type = InputType.TYPE_CLASS_TEXT;
+        if (multiline) type |= InputType.TYPE_TEXT_FLAG_MULTI_LINE;
+        if (password) type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
+        if (email) type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS;
+        e.setInputType(type);
+        if (multiline) { e.setMinLines(3); e.setGravity(Gravity.TOP | Gravity.START); }
+        return e;
+    }
+
+    private LinearLayout card() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setBackground(rounded(col("surface"), 16));
+        c.setPadding(dp(16), dp(16), dp(16), dp(16));
+        return c;
+    }
+
+    private TextView avatar(String name, int sizeDp) {
+        TextView a = new TextView(this);
+        String n = name == null ? "" : name.trim();
+        a.setText(n.isEmpty() ? "?" : n.substring(0, 1).toUpperCase(Locale.US));
+        a.setTextColor(Color.WHITE);
+        a.setTextSize(sizeDp / 2.2f);
+        a.setTypeface(Typeface.DEFAULT_BOLD);
+        a.setGravity(Gravity.CENTER);
+        int[] palette = {0xFF128C7E, 0xFF075E54, 0xFF34B7F1, 0xFF7C4DFF,
+                0xFFFF8A65, 0xFF26A69A, 0xFF5C6BC0, 0xFFEC407A};
+        int idx = Math.abs(n.hashCode()) % palette.length;
+        GradientDrawable d = new GradientDrawable();
+        d.setShape(GradientDrawable.OVAL);
+        d.setColor(palette[idx]);
+        a.setBackground(d);
+        a.setLayoutParams(lp(dp(sizeDp), dp(sizeDp)));
+        return a;
+    }
+
+    private View divider() {
+        View v = new View(this);
+        v.setBackgroundColor(col("border"));
+        v.setLayoutParams(lpM(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1)), 72, 0, 0, 0));
+        return v;
+    }
+
+    private void toast(String msg) {
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+    }
+
+    private void copyText(String label, String text) {
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText(label, text));
+            toast(t("copied"));
+        }
+    }
+
+    private void confirm(String message, Runnable onYes) {
+        new AlertDialog.Builder(this)
+                .setMessage(message)
+                .setPositiveButton(t("yes"), (d, w) -> onYes.run())
+                .setNegativeButton(t("cancel"), null)
+                .show();
+    }
+
+    private void showError(String key) {
+        if ("err_session".equals(key)) {
+            clearSession();
+            screen = "auth";
+            render();
+        }
+        toast(t(key));
+    }
+
+    // ---------------- async ----------------
+    private interface BgTask { void run() throws Exception; }
+
+    private void async(boolean showLoading, BgTask task, Runnable onOk) {
+        if (showLoading) toast(t("loading"));
+        exec.execute(() -> {
+            try {
+                task.run();
+                handler.post(onOk);
+            } catch (FirebaseApi.ApiException e) {
+                handler.post(() -> showError(e.key));
+            } catch (Exception e) {
+                handler.post(() -> showError("err_generic"));
+            }
+        });
+    }
+
+    private void startPolling() {
+        stopPolling();
+        poller = () -> {
+            if ("chat".equals(screen) && openChat != null) {
+                loadMessages(true);
+                handler.postDelayed(poller, 5000);
+            } else if ("main".equals(screen) && "chats".equals(tab)) {
+                loadChats(true);
+                handler.postDelayed(poller, 15000);
+            } else if ("main".equals(screen) && "status".equals(tab)) {
+                loadStatuses(true);
+                handler.postDelayed(poller, 20000);
+            }
+        };
+        long first = "chat".equals(screen) ? 5000 : 15000;
+        handler.postDelayed(poller, first);
+    }
+
+    private void stopPolling() {
+        if (poller != null) handler.removeCallbacks(poller);
+    }
+
+    // ---------------- root render ----------------
+    private void render() {
+        stopPolling();
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(col("bg"));
+        root.setLayoutDirection(L.isRtl(lang) ? View.LAYOUT_DIRECTION_RTL
+                : View.LAYOUT_DIRECTION_LTR);
+        switch (screen) {
+            case "setup": root.addView(setupView()); break;
+            case "auth": root.addView(authView()); break;
+            case "guide": root.addView(guideView()); break;
+            case "chat": root.addView(chatView()); break;
+            case "newchat": root.addView(newChatView()); break;
+            case "newgroup": root.addView(newGroupView()); break;
+            default: root.addView(mainView()); break;
+        }
+        setContentView(root);
+        startPolling();
+    }
+
+    private LinearLayout header(String title, String subtitle, Runnable onBack,
+                                Runnable onRefresh) {
+        LinearLayout h = new LinearLayout(this);
+        h.setOrientation(LinearLayout.HORIZONTAL);
+        h.setGravity(Gravity.CENTER_VERTICAL);
+        h.setBackgroundColor(col("header"));
+        h.setPadding(dp(8), dp(10), dp(8), dp(10));
+        if (onBack != null) {
+            Button back = btn(L.isRtl(lang) ? "→" : "←", Color.TRANSPARENT, Color.WHITE);
+            back.setTextSize(20);
+            back.setContentDescription(t("back"));
+            back.setOnClickListener(v -> onBack.run());
+            h.addView(back, lp(dp(48), dp(48)));
+        }
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.addView(tv(title, 19, Color.WHITE, true));
+        if (subtitle != null && !subtitle.isEmpty())
+            texts.addView(tv(subtitle, 12, Color.parseColor("#CFE8E2"), false));
+        h.addView(texts, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
+        ((LinearLayout.LayoutParams) texts.getLayoutParams()).weight = 1;
+        if (onRefresh != null) {
+            Button r = btn("⟳", Color.TRANSPARENT, Color.WHITE);
+            r.setTextSize(20);
+            r.setContentDescription(t("refresh"));
+            r.setOnClickListener(v -> onRefresh.run());
+            h.addView(r, lp(dp(48), dp(48)));
+        }
+        return h;
+    }
+
+    private ScrollView scrollOf(View content) {
+        ScrollView s = new ScrollView(this);
+        s.addView(content);
+        s.setLayoutParams(lp(ViewGroup.LayoutParams.MATCH_PARENT, 0));
+        ((LinearLayout.LayoutParams) s.getLayoutParams()).weight = 1;
+        return s;
+    }
+
+    private LinearLayout column(int pad) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(dp(pad), dp(pad), dp(pad), dp(pad));
+        return c;
+    }
+
+    private String rulesText() {
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(
+                getAssets().open("firestore.rules.txt"), StandardCharsets.UTF_8))) {
+            StringBuilder b = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) b.append(line).append('\n');
+            return b.toString();
+        } catch (Exception e) {
+            return "rules_version = '2'; // see firestore.rules in source";
+        }
+    }
+
+    private String configToText(Core.Config c) {
+        if (c == null) return "";
+        return "const firebaseConfig = {\n"
+                + "  apiKey: \"" + c.apiKey + "\",\n"
+                + "  authDomain: \"" + c.authDomain + "\",\n"
+                + "  projectId: \"" + c.projectId + "\",\n"
+                + "  storageBucket: \"" + c.storageBucket + "\",\n"
+                + "  messagingSenderId: \"" + c.messagingSenderId + "\",\n"
+                + "  appId: \"" + c.appId + "\"\n};";
+    }
+
+    // ---------------- setup / auth / guide ----------------
+    private View setupView() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setLayoutParams(lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(header(t("app_name"), t("tagline"), null, null));
+        LinearLayout c = column(16);
+        TextView title = tv("💬 " + t("setup_title"), 22, col("text"), true);
+        c.addView(title);
+        TextView body = tv(t("setup_body"), 15, col("sub"), false);
+        body.setPadding(0, dp(10), 0, dp(14));
+        c.addView(body);
+        EditText cfgInput = input(t("config_hint"), true, false, false);
+        cfgInput.setMinLines(7);
+        cfgInput.setTextSize(13);
+        if (cfg != null) cfgInput.setText(configToText(cfg));
+        c.addView(cfgInput, lpM(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 12));
+        Button save = primaryBtn(t("save"));
+        save.setOnClickListener(v -> {
+            Core.Config parsed = Core.parseConfig(cfgInput.getText().toString());
+            if (parsed == null) { toast(t("err_config_parse")); return; }
+            boolean projectChanged = cfg != null && !cfg.projectId.equals(parsed.projectId);
+            cfg = parsed;
+            prefs.edit().putString("cfg_json", Json.write(cfg.toMap())).apply();
+            if (projectChanged) clearSession(); else ensureApi();
+            toast(t("saved"));
+            screen = (api != null && api.signedIn()) ? "main" : "auth";
+            render();
+            if ("main".equals(screen)) { loadChats(false); loadMyProfile(); }
+        });
+        c.addView(save, lpM(ViewGroup.LayoutParams.MATCH_PARENT, dp(52), 0, 0, 0, 10));
+        Button guide = ghostBtn(t("guide"));
+        guide.setOnClickListener(v -> { guideReturn = "setup"; screen = "guide"; render(); });
+        c.addView(guide, lpM(ViewGroup.LayoutParams.MATCH_PARENT, dp(52), 0, 0, 0, 10));
+        c.addView(languageRow());
+        root.addView(scrollOf(c));
+        return root;
+    }
+
+    private LinearLayout languageRow() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER);
+        String[][] langs = {{L.PS, "پښتو"}, {L.FA, "دري"}, {L.EN, "English"}};
+        for (String[] pair : langs) {
+            boolean active = pair[0].equals(lang);
+            Button b = btn(pair[1], active ? col("accent") : col("surface"),
+                    active ? Color.WHITE : col("accent"));
+            b.setOnClickListener(v -> {
+                lang = pair[0];
+                prefs.edit().putString("lang", lang).apply();
+                render();
+            });
+            LinearLayout.LayoutParams p = lp(0, dp(48));
+            p.weight = 1;
+            p.setMargins(dp(4), dp(4), dp(4), dp(4));
+            row.addView(b, p);
+        }
+        return row;
+    }
+
+    private View authView() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setLayoutParams(lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(header(t("app_name"), t("tagline"), null, null));
+        LinearLayout c = column(16);
+        c.addView(tv(t("welcome"), 24, col("text"), true));
+        TextView sub = tv(authSignup ? t("signup") : t("login"), 16, col("sub"), false);
+        sub.setPadding(0, dp(4), 0, dp(16));
+        c.addView(sub);
+        LinearLayout form = card();
+        EditText nameIn = input(t("name_hint"), false, false, false);
+        if (authSignup) form.addView(nameIn, lpM(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 10));
+        EditText emailIn = input(t("email_hint"), false, false, true);
+        form.addView(emailIn, lpM(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 10));
+        EditText passIn = input(t("password_hint"), false, true, false);
+        form.addView(passIn, lpM(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 14));
+        Button submit = primaryBtn(authSignup ? t("signup") : t("login"));
+        submit.setOnClickListener(v -> {
+            String name = nameIn.getText().toString().trim();
+            String email = Core.normalizeEmail(emailIn.getText().toString());
+            String pass = passIn.getText().toString();
+            if (!Core.isValidEmail(email)) { toast(t("err_bad_email")); return; }
+            if (!Core.isValidPassword(pass)) { toast(t("err_weak_password")); return; }
+            if (authSignup && name.isEmpty()) { toast(t("err_fill_fields")); return; }
+            final boolean signup = authSignup;
+            async(true, () -> {
+                if (signup) api.signUp(email, pass); else api.signIn(email, pass);
+                // Create/refresh the public profile so friends can find this user.
+                Map<String, Object> existing = null;
+                try { existing = api.myProfile(); } catch (FirebaseApi.ApiException ignored) { }
+                String useName = signup ? name
+                        : (existing != null && !Core.s(existing, "name").isEmpty()
+                            ? Core.s(existing, "name") : name);
+                String about = existing != null ? Core.s(existing, "about") : "";
+                api.upsertProfile(useName, about);
+                myProfile = api.myProfile();
+                if (myProfile != null)
+                    prefs.edit().putString("myName", Core.s(myProfile, "name")).apply();
+            }, () -> {
+                screen = "main"; tab = "chats"; render();
+                loadChats(false);
+            });
+        });
+        form.addView(submit, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
+        c.addView(form);
+        Button toggle = ghostBtn(authSignup ? t("have_account") : t("no_account"));
+        toggle.setOnClickListener(v -> { authSignup = !authSignup; render(); });
+        c.addView(toggle, lpM(ViewGroup.LayoutParams.MATCH_PARENT, dp(52), 0, 12, 0, 10));
+        Button guide = ghostBtn(t("guide"));
+        guide.setOnClickListener(v -> { guideReturn = "auth"; screen = "guide"; render(); });
+        c.addView(guide, lpM(ViewGroup.LayoutParams.MATCH_PARENT, dp(52), 0, 0, 0, 10));
+        Button change = ghostBtn(t("change_config"));
+        change.setOnClickListener(v -> { screen = "setup"; render(); });
+        c.addView(change, lpM(ViewGroup.LayoutParams.MATCH_PARENT, dp(52), 0, 0, 0, 10));
+        c.addView(languageRow());
+        root.addView(scrollOf(c));
+        return root;
+    }
+
+    private View guideView() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setLayoutParams(lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(header(t("guide"), t("app_name"),
+                () -> { screen = guideReturn; render(); }, null));
+        LinearLayout c = column(16);
+        TextView body = tv(t("guide_body"), 15, col("text"), false);
+        body.setPadding(0, 0, 0, dp(14));
+        c.addView(body);
+        Button copy = primaryBtn(t("copy_rules"));
+        copy.setOnClickListener(v -> copyText("Firestore Rules", rulesText()));
+        c.addView(copy, lpM(ViewGroup.LayoutParams.MATCH_PARENT, dp(52), 0, 0, 0, 12));
+        LinearLayout rulesCard = card();
+        TextView rules = tv(rulesText(), 11, col("sub"), false);
+        rules.setTextIsSelectable(true);
+        rules.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        rulesCard.addView(rules);
+        c.addView(rulesCard);
+        root.addView(scrollOf(c));
+        return root;
+    }
+
+    // ---------------- main + bottom tabs ----------------
+    private View mainView() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setLayoutParams(lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        Runnable refresh = () -> {
+            if ("status".equals(tab)) loadStatuses(false);
+            else loadChats(false);
+        };
+        root.addView(header(t("app_name"), t("tagline"), null, refresh));
+        View content;
+        switch (tab) {
+            case "status": content = statusTab(); break;
+            case "calls": content = callsTab(); break;
+            case "profile": content = profileTab(); break;
+            default: content = chatsTab(); break;
+        }
+        root.addView(content);
+        root.addView(bottomNav());
+        return root;
+    }
+
+    private LinearLayout bottomNav() {
+        LinearLayout nav = new LinearLayout(this);
+        nav.setOrientation(LinearLayout.HORIZONTAL);
+        nav.setBackgroundColor(col("surface"));
+        nav.setPadding(0, dp(4), 0, dp(6));
+        String[][] tabs = {
+                {"chats", "💬", t("tab_chats")},
+                {"status", "◉", t("tab_status")},
+                {"calls", "📞", t("tab_calls")},
+                {"profile", "👤", t("tab_profile")}};
+        for (String[] tb : tabs) {
+            boolean active = tb[0].equals(tab);
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.VERTICAL);
+            item.setGravity(Gravity.CENTER);
+            TextView icon = tv(tb[1], 20, active ? col("accent") : col("sub"), false);
+            icon.setGravity(Gravity.CENTER);
+            TextView label = tv(tb[2], 12, active ? col("accent") : col("sub"), active);
+            label.setGravity(Gravity.CENTER);
+            item.addView(icon);
+            item.addView(label);
+            item.setContentDescription(tb[2]);
+            item.setOnClickListener(v -> {
+                tab = tb[0];
+                render();
+                if ("chats".equals(tab) && !chatsLoaded) loadChats(false);
+                if ("status".equals(tab) && !statusLoaded) loadStatuses(false);
+                if ("calls".equals(tab) && !chatsLoaded) loadChats(false);
+            });
+            LinearLayout.LayoutParams p = lp(0, ViewGroup.LayoutParams.WRAP_CONTENT);
+            p.weight = 1;
+            nav.addView(item, p);
+        }
+        return nav;
+    }
+
+    private View chatsTab() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setLayoutParams(lp(ViewGroup.LayoutParams.MATCH_PARENT, 0));
+        ((LinearLayout.LayoutParams) c.getLayoutParams()).weight = 1;
+        LinearLayout top = column(12);
+        EditText search = input("🔍 " + t("search_hint"), false, false, false);
+        search.setText(searchQuery);
+        search.setSelection(searchQuery.length());
+        search.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int d) { }
+            public void onTextChanged(CharSequence s, int a, int b, int d) {
+                searchQuery = s.toString();
+                renderChatRows();
+            }
+            public void afterTextChanged(Editable s) { }
+        });
+        top.addView(search);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        Button nc = primaryBtn("＋ " + t("new_chat"));
+        nc.setOnClickListener(v -> { screen = "newchat"; render(); });
+        Button ng = ghostBtn("👥 " + t("new_group"));
+        ng.setOnClickListener(v -> { screen = "newgroup"; render(); });
+        LinearLayout.LayoutParams p1 = lp(0, dp(50)); p1.weight = 1;
+        p1.setMargins(0, dp(10), dp(6), 0);
+        LinearLayout.LayoutParams p2 = lp(0, dp(50)); p2.weight = 1;
+        p2.setMargins(dp(6), dp(10), 0, 0);
+        row.addView(nc, p1);
+        row.addView(ng, p2);
+        top.addView(row);
+        c.addView(top);
+        chatsListBox = new LinearLayout(this);
+        chatsListBox.setOrientation(LinearLayout.VERTICAL);
+        chatsListBox.setBackgroundColor(col("surface"));
+        c.addView(scrollOf(chatsListBox));
+        renderChatRows();
+        return c;
+    }
+
+    private void renderChatRows() {
+        if (chatsListBox == null) return;
+        chatsListBox.removeAllViews();
+        String q = searchQuery.trim().toLowerCase(Locale.US);
+        int shown = 0;
+        for (Map<String, Object> chat : chats) {
+            String title = Core.chatTitle(chat, api == null ? "" : api.uid(), t("group"));
+            String last = Core.s(chat, "lastMessage");
+            if (!q.isEmpty() && !title.toLowerCase(Locale.US).contains(q)
+                    && !last.toLowerCase(Locale.US).contains(q)) continue;
+            shown++;
+            chatsListBox.addView(chatRow(chat, title, last));
+            chatsListBox.addView(divider());
+        }
+        if (shown == 0) {
+            TextView empty = tv(chats.isEmpty() ? t("no_chats") : t("no_results"),
+                    15, col("sub"), false);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(dp(24), dp(48), dp(24), dp(48));
+            chatsListBox.addView(empty);
+        }
+    }
+
+    private View chatRow(Map<String, Object> chat, String title, String last) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(14), dp(10), dp(14), dp(10));
+        boolean isGroup = "group".equals(Core.s(chat, "type"));
+        row.addView(avatar(isGroup ? "👥" : title, 52));
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setPadding(dp(12), 0, dp(12), 0);
+        TextView titleV = tv(title, 17, col("text"), true);
+        titleV.setSingleLine(true);
+        texts.addView(titleV);
+        String preview = last.isEmpty()
+                ? (isGroup ? Core.strList(chat, "members").size() + " " + t("members") : "")
+                : (api != null && api.uid().equals(Core.s(chat, "lastSenderId"))
+                    ? t("you") + ": " + last : last);
+        TextView prevV = tv(preview, 14, col("sub"), false);
+        prevV.setSingleLine(true);
+        texts.addView(prevV);
+        LinearLayout.LayoutParams tp = lp(0, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tp.weight = 1;
+        row.addView(texts, tp);
+        long when = Core.chatTime(chat);
+        if (when > 0) row.addView(tv(formatTime(when), 12, col("sub"), false));
+        row.setOnClickListener(v -> openChatScreen(chat));
+        return row;
+    }
+
+    private void openChatScreen(Map<String, Object> chat) {
+        openChat = chat;
+        messages = new ArrayList<>();
+        emojiOpen = false;
+        screen = "chat";
+        render();
+        loadMessages(false);
+    }
+
+    private View statusTab() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setLayoutParams(lp(ViewGroup.LayoutParams.MATCH_PARENT, 0));
+        ((LinearLayout.LayoutParams) c.getLayoutParams()).weight = 1;
+        LinearLayout top = column(12);
+        LinearLayout form = card();
+        EditText statusIn = input(t("status_hint"), true, false, false);
+        statusIn.setMinLines(2);
+        form.addView(statusIn);
+        Button post = primaryBtn(t("post_status"));
+        post.setOnClickListener(v -> {
+            String text = statusIn.getText().toString().trim();
+            if (text.isEmpty()) { toast(t("err_message_empty")); return; }
+            if (text.length() > 500) text = text.substring(0, 500);
+            final String ft = text;
+            async(true, () -> api.postStatus(myName(), ft), () -> {
+                toast(t("saved"));
+                loadStatuses(false);
+            });
+        });
+        form.addView(post, lpM(ViewGroup.LayoutParams.MATCH_PARENT, dp(50), 0, 10, 0, 0));
+        top.addView(form);
+        c.addView(top);
+        statusListBox = new LinearLayout(this);
+        statusListBox.setOrientation(LinearLayout.VERTICAL);
+        statusListBox.setBackgroundColor(col("surface"));
+        c.addView(scrollOf(statusListBox));
+        renderStatusRows();
+        return c;
+    }
+
+    private void renderStatusRows() {
+        if (statusListBox == null) return;
+        statusListBox.removeAllViews();
+        if (statuses.isEmpty()) {
+            TextView empty = tv(t("no_status"), 15, col("sub"), false);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(dp(24), dp(40), dp(24), dp(40));
+            statusListBox.addView(empty);
+            return;
+        }
+        for (Map<String, Object> st : statuses) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(14), dp(10), dp(14), dp(10));
+            row.addView(avatar(Core.s(st, "name"), 48));
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            texts.setPadding(dp(12), 0, dp(12), 0);
+            texts.addView(tv(Core.s(st, "name"), 16, col("text"), true));
+            texts.addView(tv(Core.s(st, "text"), 15, col("text"), false));
+            texts.addView(tv(formatTime(Core.l(st, "createdAt")), 12, col("sub"), false));
+            LinearLayout.LayoutParams tp = lp(0, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tp.weight = 1;
+            row.addView(texts, tp);
+            if (api != null && api.uid().equals(Core.s(st, "uid"))) {
+                Button del = ghostBtn(t("delete"));
+                String id = Core.s(st, "_id");
+                del.setOnClickListener(v -> confirm(t("delete_status_q"), () ->
+                        async(true, () -> api.deleteStatus(id), () -> loadStatuses(false))));
+                row.addView(del);
+            }
+            statusListBox.addView(row);
+            statusListBox.addView(divider());
+        }
+    }
+
+    private View callsTab() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setLayoutParams(lp(ViewGroup.LayoutParams.MATCH_PARENT, 0));
+        ((LinearLayout.LayoutParams) c.getLayoutParams()).weight = 1;
+        LinearLayout top = column(12);
+        LinearLayout info = card();
+        info.addView(tv("📞 " + t("calls_title"), 18, col("text"), true));
+        TextView body = tv(t("calls_body"), 15, col("sub"), false);
+        body.setPadding(0, dp(8), 0, 0);
+        info.addView(body);
+        top.addView(info);
+        c.addView(top);
+        callsListBox = new LinearLayout(this);
+        callsListBox.setOrientation(LinearLayout.VERTICAL);
+        callsListBox.setBackgroundColor(col("surface"));
+        c.addView(scrollOf(callsListBox));
+        renderCallRows();
+        return c;
+    }
+
+    private void renderCallRows() {
+        if (callsListBox == null) return;
+        callsListBox.removeAllViews();
+        if (chats.isEmpty()) {
+            LinearLayout box = column(16);
+            TextView empty = tv(t("no_calls_chats"), 15, col("sub"), false);
+            empty.setGravity(Gravity.CENTER);
+            box.addView(empty);
+            Button go = primaryBtn(t("go_chats"));
+            go.setOnClickListener(v -> { tab = "chats"; render(); });
+            box.addView(go, lpM(ViewGroup.LayoutParams.MATCH_PARENT, dp(50), 0, 14, 0, 0));
+            callsListBox.addView(box);
+            return;
+        }
+        for (Map<String, Object> chat : chats) {
+            String title = Core.chatTitle(chat, api == null ? "" : api.uid(), t("group"));
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(14), dp(10), dp(14), dp(10));
+            row.addView(avatar(title, 48));
+            TextView titleV = tv(title, 16, col("text"), true);
+            titleV.setPadding(dp(12), 0, dp(12), 0);
+            titleV.setSingleLine(true);
+            LinearLayout.LayoutParams tp = lp(0, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tp.weight = 1;
+            row.addView(titleV, tp);
+            Button req = primaryBtn(t("call_request"));
+            req.setOnClickListener(v -> confirm(t("call_request_q"), () ->
+                    async(true, () -> api.sendMessage(Core.s(chat, "_id"), myName(),
+                                    t("call_request_msg"), "call_request"),
+                            () -> {
+                                toast(t("call_request_sent"));
+                                openChatScreen(chat);
+                            })));
+            row.addView(req);
+            callsListBox.addView(row);
+            callsListBox.addView(divider());
+        }
+    }
+
+    private View profileTab() {
+        LinearLayout c = column(16);
+        c.setLayoutParams(lp(ViewGroup.LayoutParams.MATCH_PARENT, 0));
+        ((LinearLayout.LayoutParams) c.getLayoutParams()).weight = 1;
+        if (api == null || !api.signedIn()) {
+            c.addView(tv(t("not_signed_in"), 16, col("text"), false));
+            Button login = primaryBtn(t("login"));
+            login.setOnClickListener(v -> { screen = cfg == null ? "setup" : "auth"; render(); });
+            c.addView(login, lpM(ViewGroup.LayoutParams.MATCH_PARENT, dp(52), 0, 14, 0, 0));
+            return scrollOf(c);
+        }
+        LinearLayout head = card();
+        LinearLayout headRow = new LinearLayout(this);
+        headRow.setOrientation(LinearLayout.HORIZONTAL);
+        headRow.setGravity(Gravity.CENTER_VERTICAL);
+        headRow.addView(avatar(myName(), 64));
+        LinearLayout headTexts = new LinearLayout(this);
+        headTexts.setOrientation(LinearLayout.VERTICAL);
+        headTexts.setPadding(dp(14), 0, 0, 0);
+        headTexts.addView(tv(myName(), 20, col("text"), true));
+        headTexts.addView(tv(api.email(), 14, col("sub"), false));
+        String about = myProfile == null ? "" : Core.s(myProfile, "about");
+        if (!about.isEmpty()) headTexts.addView(tv(about, 14, col("sub"), false));
+        headRow.addView(headTexts);
+        head.addView(headRow);
+        c.addView(head);
+
+        LinearLayout edit = card();
+        EditText nameIn = input(t("name_hint"), false, false, false);
+        nameIn.setText(myName());
+        edit.addView(nameIn, lpM(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 10));
+        EditText aboutIn = input(t("about_hint"), false, false, false);
+        aboutIn.setText(about);
+        edit.addView(aboutIn, lpM(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 12));
+        Button saveP = primaryBtn(t("save_profile"));
+        saveP.setOnClickListener(v -> {
+            String name = nameIn.getText().toString().trim();
+            String ab = aboutIn.getText().toString().trim();
+            if (name.isEmpty()) { toast(t("err_fill_fields")); return; }
+            async(true, () -> {
+                api.upsertProfile(name, ab);
+                myProfile = api.myProfile();
+                prefs.edit().putString("myName", name).apply();
+            }, () -> { toast(t("saved")); render(); });
+        });
+        edit.addView(saveP, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(50)));
+        c.addView(edit, lpM(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 0, 12, 0, 0));
+
+        LinearLayout ids = card();
+        ids.addView(tv(t("my_uid"), 14, col("sub"), true));
+        TextView uidV = tv(api.uid(), 13, col("text"), false);
+        uidV.setTextIsSelectable(true);
+        uidV.setPadding(0, dp(6), 0, dp(10));
+        ids.addView(uidV);
+        LinearLayout idRow = new LinearLayout(this);
+        idRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button copyUid = ghostBtn(t("copy_uid"));
+        copyUid.setOnClickListener(v -> copyText("UID", api.uid()));
+        Button copyEmail = ghostBtn(t("copy_email"));
+        copyEmail.setOnClickListener(v -> copyText("Email", api.email()));
+        LinearLayout.LayoutParams ip1 = lp(0, dp(48)); ip1.weight = 1;
+        ip1.setMargins(0, 0, dp(6), 0);
+        LinearLayout.LayoutParams ip2 = lp(0, dp(48)); ip2.weight = 1;
+        ip2.setMargins(dp(6), 0, 0, 0);
+        idRow.addView(copyUid, ip1);
+        idRow.addView(copyEmail, ip2);
+        ids.addView(idRow);
+        c.addView(ids, lpM(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 0, 12, 0, 0));
+
+        TextView langLabel = tv(t("language"), 15, col("text"), true);
+        langLabel.setPadding(0, dp(16), 0, dp(4));
+        c.addView(langLabel);
+        c.addView(languageRow());
+        TextView themeLabel = tv(t("theme"), 15, col("text"), true);
+        themeLabel.setPadding(0, dp(12), 0, dp(4));
+        c.addView(themeLabel);
+        LinearLayout themeRow = new LinearLayout(this);
+        themeRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button light = btn(t("theme_light"), !dark ? col("accent") : col("surface"),
+                !dark ? Color.WHITE : col("accent"));
+        light.setOnClickListener(v -> {
+            dark = false; prefs.edit().putBoolean("dark", false).apply(); render();
+        });
+        Button darkB = btn(t("theme_dark"), dark ? col("accent") : col("surface"),
+                dark ? Color.WHITE : col("accent"));
+        darkB.setOnClickListener(v -> {
+            dark = true; prefs.edit().putBoolean("dark", true).apply(); render();
+        });
+        LinearLayout.LayoutParams th1 = lp(0, dp(48)); th1.weight = 1;
+        th1.setMargins(dp(4), dp(4), dp(4), dp(4));
+        LinearLayout.LayoutParams th2 = lp(0, dp(48)); th2.weight = 1;
+        th2.setMargins(dp(4), dp(4), dp(4), dp(4));
+        themeRow.addView(light, th1);
+        themeRow.addView(darkB, th2);
+        c.addView(themeRow);
+
+        Button guide = ghostBtn(t("guide"));
+        guide.setOnClickListener(v -> { guideReturn = "main"; screen = "guide"; render(); });
+        c.addView(guide, lpM(ViewGroup.LayoutParams.MATCH_PARENT, dp(50), 0, 14, 0, 0));
+        Button change = ghostBtn(t("change_config"));
+        change.setOnClickListener(v -> { screen = "setup"; render(); });
+        c.addView(change, lpM(ViewGroup.LayoutParams.MATCH_PARENT, dp(50), 0, 10, 0, 0));
+        Button out = btn(t("sign_out"), Color.parseColor("#D32F2F"), Color.WHITE);
+        out.setOnClickListener(v -> confirm(t("sign_out_q"), () -> {
+            clearSession();
+            screen = "auth";
+            render();
+        }));
+        c.addView(out, lpM(ViewGroup.LayoutParams.MATCH_PARENT, dp(50), 0, 10, 0, 0));
+        TextView ver = tv(t("app_name") + " • " + t("version"), 12, col("sub"), false);
+        ver.setGravity(Gravity.CENTER);
+        ver.setPadding(0, dp(16), 0, dp(8));
+        c.addView(ver);
+        return scrollOf(c);
+    }
+
+    // ---------------- loaders ----------------
+    private void loadMyProfile() {
+        if (api == null || !api.signedIn()) return;
+        exec.execute(() -> {
+            try {
+                Map<String, Object> p = api.myProfile();
+                handler.post(() -> {
+                    if (p != null) {
+                        myProfile = p;
+                        prefs.edit().putString("myName", Core.s(p, "name")).apply();
+                        if ("main".equals(screen) && "profile".equals(tab)) render();
+                    }
+                });
+            } catch (Exception ignored) { }
+        });
+    }
+
+    private void loadChats(boolean silent) {
+        if (api == null || !api.signedIn() || busyChats) return;
+        busyChats = true;
+        exec.execute(() -> {
+            try {
+                List<Map<String, Object>> rows = api.listMyChats();
+                handler.post(() -> {
+                    busyChats = false;
+                    chats = rows;
+                    chatsLoaded = true;
+                    renderChatRows();
+                    renderCallRows();
+                });
+            } catch (FirebaseApi.ApiException e) {
+                handler.post(() -> {
+                    busyChats = false;
+                    if (!silent) showError(e.key);
+                });
+            }
+        });
+    }
+
+    private void loadStatuses(boolean silent) {
+        if (api == null || !api.signedIn() || busyStatus) return;
+        busyStatus = true;
+        exec.execute(() -> {
+            try {
+                List<Map<String, Object>> rows = api.listStatuses();
+                handler.post(() -> {
+                    busyStatus = false;
+                    statuses = rows;
+                    statusLoaded = true;
+                    renderStatusRows();
+                });
+            } catch (FirebaseApi.ApiException e) {
+                handler.post(() -> {
+                    busyStatus = false;
+                    if (!silent) showError(e.key);
+                });
+            }
+        });
+    }
+
+    private void loadMessages(boolean silent) {
+        if (api == null || !api.signedIn() || openChat == null || busyMessages) return;
+        busyMessages = true;
+        final String chatId = Core.s(openChat, "_id");
+        exec.execute(() -> {
+            try {
+                List<Map<String, Object>> rows = api.listMessages(chatId);
+                handler.post(() -> {
+                    busyMessages = false;
+                    if (openChat != null && chatId.equals(Core.s(openChat, "_id"))) {
+                        messages = rows;
+                        renderMessages();
+                    }
+                });
+            } catch (FirebaseApi.ApiException e) {
+                handler.post(() -> {
+                    busyMessages = false;
+                    if (!silent) showError(e.key);
+                });
+            }
+        });
+    }
+
+    // ---------------- new chat / group ----------------
+    private View newChatView() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setLayoutParams(lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(header(t("new_chat_title"), t("app_name"),
+                () -> { screen = "main"; tab = "chats"; render(); }, null));
+        LinearLayout c = column(16);
+        TextView body = tv(t("new_chat_body"), 15, col("sub"), false);
+        body.setPadding(0, 0, 0, dp(14));
+        c.addView(body);
+        EditText friendIn = input(t("friend_hint"), false, false, false);
+        c.addView(friendIn, lpM(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 12));
+        Button start = primaryBtn(t("start_chat"));
+        start.setOnClickListener(v -> {
+            String id = friendIn.getText().toString().trim();
+            if (id.isEmpty()) { toast(t("err_fill_fields")); return; }
+            final Map<String, Object>[] holder = new Map[1];
+            async(true, () -> {
+                Map<String, Object> other = api.findUser(id);
+                if (other == null) throw new FirebaseApi.ApiException("err_user_not_found", 404);
+                if (api.uid().equals(Core.s(other, "uid")))
+                    throw new FirebaseApi.ApiException("err_self_chat", 400);
+                Map<String, Object> me = ensureMyProfile();
+                holder[0] = api.openPrivateChat(me, other);
+            }, () -> {
+                loadChats(true);
+                openChatScreen(holder[0]);
+            });
+        });
+        c.addView(start, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
+        root.addView(scrollOf(c));
+        return root;
+    }
+
+    private View newGroupView() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setLayoutParams(lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(header(t("new_group_title"), t("app_name"),
+                () -> { screen = "main"; tab = "chats"; render(); }, null));
+        LinearLayout c = column(16);
+        EditText nameIn = input(t("group_name_hint"), false, false, false);
+        c.addView(nameIn, lpM(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 12));
+        EditText membersIn = input(t("group_members_hint"), true, false, false);
+        membersIn.setMinLines(3);
+        c.addView(membersIn, lpM(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 12));
+        Button create = primaryBtn(t("create_group"));
+        create.setOnClickListener(v -> {
+            String name = nameIn.getText().toString().trim();
+            List<String> ids = Core.parseMembers(membersIn.getText().toString());
+            if (name.isEmpty() || ids.isEmpty()) { toast(t("err_group_members")); return; }
+            final Map<String, Object>[] holder = new Map[1];
+            async(true, () -> {
+                List<Map<String, Object>> others = new ArrayList<>();
+                for (String id : ids) {
+                    Map<String, Object> u = api.findUser(id);
+                    if (u == null) throw new FirebaseApi.ApiException("err_user_not_found", 404);
+                    if (!api.uid().equals(Core.s(u, "uid"))) others.add(u);
+                }
+                if (others.isEmpty())
+                    throw new FirebaseApi.ApiException("err_group_members", 400);
+                holder[0] = api.createGroup(name, ensureMyProfile(), others);
+            }, () -> {
+                loadChats(true);
+                openChatScreen(holder[0]);
+            });
+        });
+        c.addView(create, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
+        root.addView(scrollOf(c));
+        return root;
+    }
+
+    /** Fetch my profile, creating it first if this account has none yet. */
+    private Map<String, Object> ensureMyProfile() throws FirebaseApi.ApiException {
+        Map<String, Object> me = api.myProfile();
+        if (me == null) {
+            api.upsertProfile(myName(), "");
+            me = api.myProfile();
+        }
+        if (me != null) myProfile = me;
+        return me;
+    }
+
+    // ---------------- chat detail ----------------
+    private View chatView() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setLayoutParams(lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        String title = openChat == null ? t("tab_chats")
+                : Core.chatTitle(openChat, api == null ? "" : api.uid(), t("group"));
+        String subtitle = "";
+        if (openChat != null && "group".equals(Core.s(openChat, "type")))
+            subtitle = Core.strList(openChat, "members").size() + " " + t("members");
+        root.addView(header(title, subtitle,
+                () -> { screen = "main"; tab = "chats"; render(); loadChats(true); },
+                () -> loadMessages(false)));
+        messagesBox = new LinearLayout(this);
+        messagesBox.setOrientation(LinearLayout.VERTICAL);
+        messagesBox.setPadding(dp(10), dp(10), dp(10), dp(10));
+        messagesScroll = new ScrollView(this);
+        messagesScroll.addView(messagesBox);
+        messagesScroll.setLayoutParams(lp(ViewGroup.LayoutParams.MATCH_PARENT, 0));
+        ((LinearLayout.LayoutParams) messagesScroll.getLayoutParams()).weight = 1;
+        root.addView(messagesScroll);
+        renderMessages();
+
+        if (emojiOpen) root.addView(emojiRow());
+        LinearLayout composer = new LinearLayout(this);
+        composer.setOrientation(LinearLayout.HORIZONTAL);
+        composer.setGravity(Gravity.CENTER_VERTICAL);
+        composer.setPadding(dp(8), dp(6), dp(8), dp(8));
+        Button emoji = btn(t("emoji"), col("surface"), col("text"));
+        emoji.setTextSize(18);
+        emoji.setOnClickListener(v -> { emojiOpen = !emojiOpen; render(); });
+        composer.addView(emoji, lp(dp(52), dp(52)));
+        messageInput = input(t("message_hint"), true, false, false);
+        messageInput.setMinLines(1);
+        messageInput.setMaxLines(4);
+        LinearLayout.LayoutParams ip = lp(0, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ip.weight = 1;
+        ip.setMargins(dp(6), 0, dp(6), 0);
+        composer.addView(messageInput, ip);
+        Button send = btn("➤", col("accent"), Color.WHITE);
+        send.setTextSize(18);
+        send.setContentDescription(t("send"));
+        send.setOnClickListener(v -> sendCurrentMessage());
+        composer.addView(send, lp(dp(52), dp(52)));
+        root.addView(composer);
+        return root;
+    }
+
+    private LinearLayout emojiRow() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER);
+        row.setBackgroundColor(col("surface"));
+        row.setPadding(dp(6), dp(6), dp(6), dp(6));
+        String[] emojis = {"😀", "😂", "❤️", "👍", "🤲", "👋", "😢", "🔥"};
+        for (String e : emojis) {
+            Button b = btn(e, Color.TRANSPARENT, col("text"));
+            b.setTextSize(20);
+            b.setOnClickListener(v -> {
+                if (messageInput != null) {
+                    int pos = Math.max(0, messageInput.getSelectionStart());
+                    messageInput.getText().insert(pos, e);
+                    messageInput.requestFocus();
+                }
+            });
+            row.addView(b, lp(dp(44), dp(44)));
+        }
+        return row;
+    }
+
+    private void sendCurrentMessage() {
+        if (openChat == null || messageInput == null) return;
+        String text = messageInput.getText().toString().trim();
+        if (text.isEmpty()) { toast(t("err_message_empty")); return; }
+        if (text.length() > 4000) text = text.substring(0, 4000);
+        final String ft = text;
+        final String chatId = Core.s(openChat, "_id");
+        messageInput.setText("");
+        final Map<String, Object>[] holder = new Map[1];
+        exec.execute(() -> {
+            try {
+                holder[0] = api.sendMessage(chatId, myName(), ft, "text");
+                handler.post(() -> {
+                    if (holder[0] != null) {
+                        messages.add(holder[0]);
+                        renderMessages();
+                    }
+                    loadMessages(true);
+                });
+            } catch (FirebaseApi.ApiException e) {
+                handler.post(() -> {
+                    if (messageInput != null) messageInput.setText(ft);
+                    showError(e.key);
+                });
+            }
+        });
+    }
+
+    private void renderMessages() {
+        if (messagesBox == null) return;
+        messagesBox.removeAllViews();
+        if (messages.isEmpty()) {
+            TextView empty = tv(t("no_messages"), 15, col("sub"), false);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(dp(24), dp(48), dp(24), dp(48));
+            messagesBox.addView(empty);
+            return;
+        }
+        boolean isGroup = openChat != null && "group".equals(Core.s(openChat, "type"));
+        for (Map<String, Object> msg : messages) {
+            boolean mine = api != null && api.uid().equals(Core.s(msg, "senderId"));
+            LinearLayout wrap = new LinearLayout(this);
+            wrap.setOrientation(LinearLayout.HORIZONTAL);
+            wrap.setGravity(mine ? Gravity.END : Gravity.START);
+            LinearLayout bubble = new LinearLayout(this);
+            bubble.setOrientation(LinearLayout.VERTICAL);
+            bubble.setBackground(rounded(mine ? col("mine") : col("surface"), 14));
+            bubble.setPadding(dp(12), dp(8), dp(12), dp(6));
+            if (isGroup && !mine) {
+                TextView sender = tv(Core.s(msg, "senderName"), 13, col("accent"), true);
+                bubble.addView(sender);
+            }
+            TextView body = tv(Core.s(msg, "text"), 16, col("text"), false);
+            body.setMaxWidth((int) (getResources().getDisplayMetrics().widthPixels * 0.72));
+            bubble.addView(body);
+            TextView time = tv(formatTime(Core.l(msg, "createdAt")), 11, col("sub"), false);
+            time.setGravity(Gravity.END);
+            bubble.addView(time);
+            LinearLayout.LayoutParams bp = lp(ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            bp.setMargins(dp(4), dp(3), dp(4), dp(3));
+            wrap.addView(bubble, bp);
+            messagesBox.addView(wrap);
+        }
+        if (messagesScroll != null)
+            messagesScroll.post(() -> messagesScroll.fullScroll(View.FOCUS_DOWN));
+    }
+
+    private String formatTime(long millis) {
+        if (millis <= 0) return "";
+        Calendar now = Calendar.getInstance();
+        Calendar then = Calendar.getInstance();
+        then.setTimeInMillis(millis);
+        boolean sameDay = now.get(Calendar.YEAR) == then.get(Calendar.YEAR)
+                && now.get(Calendar.DAY_OF_YEAR) == then.get(Calendar.DAY_OF_YEAR);
+        SimpleDateFormat f = new SimpleDateFormat(
+                sameDay ? "HH:mm" : "dd/MM HH:mm", Locale.US);
+        return f.format(new Date(millis));
+    }
+}
